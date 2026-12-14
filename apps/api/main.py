@@ -5,9 +5,11 @@ from __future__ import annotations
 import time
 import uuid
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 
 from apps.api.core.config import Settings, get_settings
 from apps.api.core.exceptions import register_exception_handlers
@@ -80,6 +82,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             clear_log_context()
 
     register_exception_handlers(application)
+
+    logo_path = Path(__file__).resolve().parents[2] / "logo.png"
+    if logo_path.is_file():
+
+        @application.get("/favicon.ico", include_in_schema=False)
+        async def favicon() -> FileResponse:
+            """Serve the KnowFlow logo as the browser favicon for API docs."""
+            return FileResponse(logo_path, media_type="image/png")
+
+        @application.get("/logo.png", include_in_schema=False)
+        async def logo() -> FileResponse:
+            """Serve the KnowFlow logo image."""
+            return FileResponse(logo_path, media_type="image/png")
     application.include_router(health_router)
     application.include_router(auth_router)
     application.include_router(documents_router)

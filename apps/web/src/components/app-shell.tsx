@@ -115,22 +115,17 @@ export function AppShell({ title, breadcrumb, children }: AppShellProps) {
                   letterSpacing: "-0.015em",
                 }}
               >
-                <span
+                <img
+                  src="/logo.png"
+                  alt="KnowFlow"
+                  width={24}
+                  height={24}
                   style={{
-                    width: 24,
-                    height: 24,
                     borderRadius: 6,
-                    backgroundColor: "var(--accent)",
-                    color: "var(--accent-contrast)",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    fontSize: 12,
-                    fontWeight: 600,
+                    objectFit: "cover",
+                    display: "block",
                   }}
-                >
-                  K
-                </span>
+                />
                 <span>KnowFlow</span>
               </Link>
             )}

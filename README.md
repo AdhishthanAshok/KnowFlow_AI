@@ -2,6 +2,8 @@
 
 **Multi-Tenant Enterprise AI Knowledge & Workflow Platform**
 
+![KnowFlow AI Workflow Logo](logo.png)
+
 KnowFlow AI is a backend-heavy, production-grade platform built with **Python 3.12**, **FastAPI**, **PostgreSQL 16 + `pgvector`**, **Redis + ARQ**, **Pydantic v2**, and a thin **Next.js 14** client (`apps/web`). It delivers strict 5-layer multi-tenant isolation, asynchronous document ingestion, tenant-scoped hybrid search, grounded RAG Q&A with an Evidence Gate and citation verification, bounded agent workflows with human-in-the-loop approval gates, and a credit-safe `$0` local dev / AWS Free Tier deployment setup.
 
 ![KnowFlow AI Workflow Demo](Flow_Gif.gif)
