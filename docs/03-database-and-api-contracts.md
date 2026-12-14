@@ -165,6 +165,39 @@ CREATE TABLE audit_logs (
 CREATE INDEX ix_audit_logs_tenant_created ON audit_logs (tenant_id, created_at DESC);
 ```
 
+### 1.4 Persistent Q&A Chat Memory Tables
+
+```sql
+CREATE TABLE chat_threads (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id   UUID         NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    user_id     UUID         NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title       VARCHAR(200) NOT NULL DEFAULT 'New Chat',
+    created_at  TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ  NOT NULL DEFAULT now()
+);
+
+CREATE INDEX ix_chat_threads_tenant_user_updated ON chat_threads (tenant_id, user_id, updated_at DESC);
+
+CREATE TABLE chat_messages (
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id           UUID         NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    user_id             UUID         NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    thread_id           UUID         NOT NULL REFERENCES chat_threads(id) ON DELETE CASCADE,
+    role                VARCHAR(20)  NOT NULL CHECK (role IN ('user', 'assistant')),
+    content             TEXT         NOT NULL,
+    grounded            BOOLEAN,
+    refusal_reason      VARCHAR(64),
+    citations           JSONB        NOT NULL DEFAULT '[]'::jsonb,
+    tokens_used         INTEGER      NOT NULL DEFAULT 0,
+    latency_ms          INTEGER      NOT NULL DEFAULT 0,
+    estimated_cost_usd  NUMERIC(10, 6) NOT NULL DEFAULT 0,
+    created_at          TIMESTAMPTZ  NOT NULL DEFAULT now()
+);
+
+CREATE INDEX ix_chat_messages_tenant_thread_created ON chat_messages (tenant_id, thread_id, created_at ASC);
+```
+
 ---
 
 ## 2. Job & Workflow State Machines
@@ -201,10 +234,18 @@ All protected endpoints require `Authorization: Bearer <access_token>`.
   - Req: `{ "email": "...", "password": "...", "full_name": "...", "tenant_name": "..." }`
   - Res (`201`): `{ "access_token": "...", "refresh_token": "...", "token_type": "bearer", "tenant_id": "uuid", "role": "admin" }`
 - `POST /api/v1/auth/login` (Public):
-  - Req: `{ "email": "...", "password": "...", "tenant_slug": "..." }`
+  - Req: `{ "email": "...", "password": "...", "tenant_slug": "..." (optional), "tenant_id": "uuid" (optional) }`
+  - Res (`200`): `{ "access_token": "...", "refresh_token": "...", "token_type": "bearer", "tenant_id": "uuid", "role": "..." }`
+- `POST /api/v1/auth/switch-tenant` (Any role):
+  - Req: `{ "tenant_id": "uuid" }` or `{ "tenant_slug": "..." }`
   - Res (`200`): `{ "access_token": "...", "refresh_token": "...", "token_type": "bearer", "tenant_id": "uuid", "role": "..." }`
 - `POST /api/v1/auth/refresh` (Public): `{ "refresh_token": "..." }` -> `200 OK` new access token.
-- `GET /api/v1/auth/me` (Any role): Returns `{ "user_id": "uuid", "email": "...", "tenant_id": "uuid", "role": "..." }`.
+- `GET /api/v1/auth/me` (Any role): Returns `{ "user_id": "uuid", "email": "...", "full_name": "...", "tenant_id": "uuid", "tenant_slug": "...", "tenant_name": "...", "role": "...", "memberships": [...] }`.
+- `GET /api/v1/tenants/current` (`admin`, `member`, `viewer`): Returns active tenant profile `{ "id": "uuid", "name": "...", "slug": "...", "current_role": "...", "created_at": "..." }`.
+- `GET /api/v1/tenants/members` (`admin`, `member`, `viewer`): Lists members scoped strictly to `ctx.tenant_id` (`{ "items": [{ "user_id", "tenant_id", "email", "full_name", "role", "is_active", "created_at" }], "total": 1 }`; never returns password hashes or tokens).
+- `POST /api/v1/tenants/members` (`admin` only): Provisions a new user (`users` + `memberships` in `ctx.tenant_id`, Argon2id-hashed password >= 8 chars) or attaches an existing user to `ctx.tenant_id` (`409 Conflict` if already a member), writes `audit_logs` (`member_invited`), and returns `201 Created` (`MemberResponse`).
+- `PATCH /api/v1/tenants/members/{user_id}` (`admin` only): Updates a member's `role` within `ctx.tenant_id` (`404` if not in `ctx.tenant_id`, `409` if demoting the last active `admin`), and writes `audit_logs` (`member_role_updated`).
+- `DELETE /api/v1/tenants/members/{user_id}` (`admin` only): Removes a membership from `ctx.tenant_id` (`404` if not in `ctx.tenant_id`, `409` if removing the last active `admin`), and writes `audit_logs` (`member_removed`).
 
 ### 3.3 Documents & Ingestion
 - `POST /api/v1/documents` (`admin`, `member`): Multipart upload (`file`, optional `title`).
@@ -216,13 +257,14 @@ All protected endpoints require `Authorization: Bearer <access_token>`.
 
 ### 3.4 Grounded RAG Q&A
 - `POST /api/v1/qa/query` (`admin`, `member`, `viewer`):
-  - Req: `{ "question": "What is our data retention period?", "top_k": 5 }`
+  - Req: `{ "question": "What is our data retention period?", "top_k": 5, "thread_id": "uuid" (optional) }`
   - Res (`200 OK`):
     ```json
     {
       "answer": "Customer logs are retained for 90 days [doc_id:chunk_id].",
       "grounded": true,
       "refusal_reason": null,
+      "thread_id": "uuid",
       "citations": [
         {
           "document_id": "uuid",
@@ -234,6 +276,12 @@ All protected endpoints require `Authorization: Bearer <access_token>`.
       ]
     }
     ```
+- `POST /api/v1/qa/threads` (`admin`, `member`, `viewer`): Creates a persistent chat thread for `(ctx.tenant_id, ctx.user_id)`.
+  - Req: `{ "title": "Security Policy" (optional) }` -> Res (`201 Created`): `{ "id", "title", "created_at", "updated_at" }`.
+- `GET /api/v1/qa/threads` (`admin`, `member`, `viewer`): Lists threads owned by `(ctx.tenant_id, ctx.user_id)` ordered by `updated_at DESC` (`limit`, `offset`).
+- `GET /api/v1/qa/threads/{thread_id}` (`admin`, `member`, `viewer`): Returns thread metadata + ordered `messages[]` (`404` if missing or owned by another tenant/user).
+- `PATCH /api/v1/qa/threads/{thread_id}` (`admin`, `member`, `viewer`): Renames a thread (`{ "title": "..." }`, `404` on cross-tenant/cross-user).
+- `DELETE /api/v1/qa/threads/{thread_id}` (`admin`, `member`, `viewer`): Deletes a thread and cascades `chat_messages` (`204 No Content`, `404` on cross-tenant/cross-user).
 
 ### 3.5 Agent Workflows & Approvals
 - `POST /api/v1/workflows/runs` (`admin`, `member`):

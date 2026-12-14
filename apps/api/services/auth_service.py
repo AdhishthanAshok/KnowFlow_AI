@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from typing import cast
+from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,7 +31,9 @@ from apps.api.schemas.auth import (
     LoginRequest,
     RefreshRequest,
     RegisterRequest,
+    SwitchTenantRequest,
     TokenResponse,
+    WorkspaceMembership,
 )
 
 logger = get_logger(__name__)
@@ -101,7 +104,7 @@ class AuthService:
         return self._issue_tokens(user_id=user.id, tenant_id=tenant.id, role=role)
 
     async def login(self, payload: LoginRequest) -> TokenResponse:
-        """Verify credentials, active user status, and tenant_slug membership."""
+        """Verify credentials, active user status, and resolve workspace membership."""
         user = await self._repo.get_user_by_email(payload.email)
         if user is None or not verify_password(payload.password, user.password_hash):
             raise UnauthorizedError("Invalid email or password.")
@@ -109,13 +112,25 @@ class AuthService:
         if not user.is_active:
             raise ForbiddenError("User account is inactive.")
 
-        tenant = await self._repo.get_tenant_by_slug(payload.tenant_slug)
-        if tenant is None:
-            raise UnauthorizedError("Invalid tenant or membership.")
-
-        membership = await self._repo.get_membership(tenant.id, user.id)
-        if membership is None:
-            raise UnauthorizedError("User is not a member of this tenant.")
+        if payload.tenant_slug is not None:
+            tenant = await self._repo.get_tenant_by_slug(payload.tenant_slug)
+            if tenant is None:
+                raise UnauthorizedError("Invalid tenant or membership.")
+            membership = await self._repo.get_membership(tenant.id, user.id)
+            if membership is None:
+                raise UnauthorizedError("User is not a member of this tenant.")
+        elif payload.tenant_id is not None:
+            tenant = await self._repo.get_tenant_by_id(payload.tenant_id)
+            if tenant is None:
+                raise UnauthorizedError("Invalid tenant or membership.")
+            membership = await self._repo.get_membership(tenant.id, user.id)
+            if membership is None:
+                raise UnauthorizedError("User is not a member of this tenant.")
+        else:
+            memberships = await self._repo.list_user_memberships(user.id)
+            if not memberships:
+                raise UnauthorizedError("User has no active workspace memberships.")
+            tenant, membership = memberships[0]
 
         role = cast(RoleType, membership.role)
         set_log_context(tenant_id=str(tenant.id), user_id=str(user.id))
@@ -123,6 +138,45 @@ class AuthService:
             "auth_login_succeeded",
             extra={
                 "event": "auth_login_succeeded",
+                "tenant_id": str(tenant.id),
+                "user_id": str(user.id),
+                "role": role,
+            },
+        )
+        return self._issue_tokens(user_id=user.id, tenant_id=tenant.id, role=role)
+
+    async def switch_tenant(
+        self,
+        *,
+        user_id: UUID,
+        current_tenant_id: UUID,
+        payload: SwitchTenantRequest,
+    ) -> TokenResponse:
+        """Switch an authenticated user's active workspace after verifying DB membership."""
+        if payload.tenant_id is not None:
+            target_tenant = await self._repo.get_tenant_by_id(payload.tenant_id)
+        else:
+            assert payload.tenant_slug is not None
+            target_tenant = await self._repo.get_tenant_by_slug(payload.tenant_slug)
+
+        if target_tenant is None:
+            raise ForbiddenError("User is not a member of the requested workspace.")
+
+        context = await self._repo.get_membership_with_context(target_tenant.id, user_id)
+        if context is None:
+            raise ForbiddenError("User is not a member of the requested workspace.")
+
+        user, tenant, membership = context
+        if not user.is_active:
+            raise ForbiddenError("User account is inactive.")
+
+        role = cast(RoleType, membership.role)
+        set_log_context(tenant_id=str(tenant.id), user_id=str(user.id))
+        logger.info(
+            "auth_tenant_switched",
+            extra={
+                "event": "auth_tenant_switched",
+                "from_tenant_id": str(current_tenant_id),
                 "tenant_id": str(tenant.id),
                 "user_id": str(user.id),
                 "role": role,
@@ -180,6 +234,16 @@ class AuthService:
             raise ForbiddenError("User account is inactive.")
 
         role = cast(RoleType, membership.role)
+        membership_rows = await self._repo.list_user_memberships(user.id)
+        memberships = [
+            WorkspaceMembership(
+                tenant_id=item_tenant.id,
+                tenant_slug=item_tenant.slug,
+                tenant_name=item_tenant.name,
+                role=cast(RoleType, item_membership.role),
+            )
+            for item_tenant, item_membership in membership_rows
+        ]
         set_log_context(tenant_id=str(tenant.id), user_id=str(user.id))
         return AuthMeResponse(
             user_id=user.id,
@@ -187,29 +251,27 @@ class AuthService:
             full_name=user.full_name,
             tenant_id=tenant.id,
             tenant_slug=tenant.slug,
+            tenant_name=tenant.name,
             role=role,
+            memberships=memberships,
         )
 
-    def _issue_tokens(self, *, user_id: object, tenant_id: object, role: RoleType) -> TokenResponse:
-        from uuid import UUID
-
-        uid = cast(UUID, user_id)
-        tid = cast(UUID, tenant_id)
+    def _issue_tokens(self, *, user_id: UUID, tenant_id: UUID, role: RoleType) -> TokenResponse:
         access_token = create_access_token(
-            user_id=uid,
-            tenant_id=tid,
+            user_id=user_id,
+            tenant_id=tenant_id,
             role=role,
             settings=self._settings,
         )
         refresh_token = create_refresh_token(
-            user_id=uid,
-            tenant_id=tid,
+            user_id=user_id,
+            tenant_id=tenant_id,
             role=role,
             settings=self._settings,
         )
         return TokenResponse(
             access_token=access_token,
             refresh_token=refresh_token,
-            tenant_id=tid,
+            tenant_id=tenant_id,
             role=role,
         )

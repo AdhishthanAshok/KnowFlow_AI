@@ -1,7 +1,7 @@
 # KnowFlow AI — Project Status
 
-**Status:** All Phases Complete (`T1.1`–`T5.4` / Phases 1–5 Done)  
-**Remaining v1 Implementation Phases:** None — all v1 implementation phases are complete  
+**Status:** Phase 6 In Progress (`T1.1`–`T5.4`, `T6.2`, `T6.3`, `T6.4`, `T6.5` Complete; `T6.1` awaiting final verification)  
+**Next Task to Execute:** `T6.1` final `/login` & `/register` UI verification (all other Phase 6 / Draft 2 tasks complete)  
 **Last Updated:** 2026-12-14
 
 ---
@@ -65,8 +65,15 @@
 - [x] **T5.3 — Grounded Q&A Chat & Admin Approval Inbox (`apps/web`)** — Implemented `qaApi` and `workflowsApi` in `apps/web/src/lib/api.ts`, `/qa` Grounded Q&A Chat & Citation Drawer (`apps/web/src/app/qa/page.tsx`) with `INSUFFICIENT_CONTEXT` refusal banners and structured error handling, and `/approvals` Workflow Runs & Admin Approval Inbox (`apps/web/src/app/approvals/page.tsx`) with status filtering, step telemetry, `pending_action_payload` inspection, and admin-only Approve/Reject controls.
 - [x] **T5.4 — Production Dockerfiles, Caddy, CI/CD & AWS Free Tier Scripts** — Added `.dockerignore`, multi-stage non-root Dockerfiles (`infra/docker/api.Dockerfile`, `infra/docker/worker.Dockerfile`, `infra/docker/web.Dockerfile`), `infra/docker/Caddyfile`, `docker-compose.prod.yml` (internal bridge network, zero hardcoded secrets), GitHub Actions workflows (`.github/workflows/ci.yml`, `.github/workflows/deploy.yml`), and executable `$0` AWS Free Tier scripts (`infra/scripts/ec2_bootstrap.sh`, `infra/scripts/deploy.sh`, `infra/scripts/teardown_verify.sh`).
 
+### Phase 6: User Logins, Persistent Chat Memory & End-to-End AWS Deployment Flow (`T6.1`–`T6.5`)
+- [ ] **T6.1 — Multi-Login & User-Centric Authentication (`POST /api/v1/auth/*` & `apps/web`)** — Updated `LoginRequest` (`tenant_slug` and `tenant_id` optional), `AuthRepository.list_user_memberships`, `AuthService.login` & `AuthService.switch_tenant`, `POST /api/v1/auth/switch-tenant`, and `AuthMeResponse` (`tenant_name`, `memberships[]`), plus thin Next.js email+password login (`apps/web/src/app/login/page.tsx`), sign-up (`apps/web/src/app/register/page.tsx`), and `AppShell` workspace switcher (`apps/web/src/components/app-shell.tsx`, `apps/web/src/lib/auth-context.tsx`, `apps/web/src/lib/api.ts`).
+- [x] **T6.2 — Persistent Chat Threads & Message Memory (`/api/v1/qa/threads` & `apps/web/src/app/qa/page.tsx`)** — Added `ChatThread` and `ChatMessage` ORM models (`apps/api/models/chat_thread.py`, `apps/api/models/chat_message.py`) and reversible Alembic migration `0002_chat_memory.py`, implemented `ChatRepository` (`apps/api/repositories/chat_repo.py`) with `(tenant_id, user_id)` scoping, extended `QAService` & `/api/v1/qa/{query,threads}` with bounded multi-turn history, `0.30` Evidence Gate, and `[doc_id:chunk_id]` citation validation, wired persistent thread history into `apps/web/src/lib/api.ts` & `apps/web/src/app/qa/page.tsx`, and verified with `tests/db/test_migrations.py` & `tests/api/test_qa.py`.
+- [x] **T6.3 — Admin Team / Members Management (`/api/v1/tenants/members` & `apps/web/src/app/team/page.tsx`)** — Aligned `GET /api/v1/tenants/members` for tenant-scoped directory reads (`admin`/`member`/`viewer`), enforced `admin`-only `POST`/`PATCH`/`DELETE` with Argon2id password hashing, last-active-admin protection (`409`), and `audit_logs`, added `tenantsApi` + `/team` UI with one-time credential hand-off, and verified with `tests/api/test_rbac_isolation.py`.
+- [x] **T6.4 — Live AWS S3 Storage Integration & End-to-End Pipeline Verification (`apps/api`, `.env.example` & `apps/web`)** — Added `AWS_REGION`/`AWS_DEFAULT_REGION`/`S3_REGION` resolution (`effective_s3_region`, defaulting to `ap-south-1`), IAM role/credentials-chain support without hardcoded keys in `S3StorageAdapter` (`apps/api/adapters/storage.py`) & `Settings` (`apps/api/core/config.py`), updated `.env.example` for `knowflow-ai-docs-205286070979`, refined structured backend error (`error_code`, `message`, `request_id`) and grounded/refusal status badges in `apps/web/src/app/{documents,qa,approvals}/page.tsx`, and expanded offline tests in `tests/unit/test_storage_adapter.py` & `tests/api/test_workflows.py`.
+- [x] **T6.5 — Complete AWS EC2 + DuckDNS + Caddy + GitHub CI/CD Flow & Credit-Safe Teardown (Infra + `apps/web` Frontend)** — Aligned `infra/docker/Caddyfile`, `docker-compose.prod.yml` (`ap-south-1` S3 defaults, internal bridge DB/Redis, Caddy-only `80`/`443`), `apps/web/next.config.mjs`, and `apps/web/src/lib/api.ts` (same-origin `/api/v1` in production with zero hardcoded `localhost`); updated `infra/scripts/deploy.sh` with DuckDNS dynamic IPv4 updates (`knowflow-ai.duckdns.org`) and proxy `/healthz`/`/readyz` verification, updated `infra/scripts/teardown_verify.sh` for `ap-south-1` + `elbv2` checks, hardened `.github/workflows/{ci,deploy}.yml`, and documented DuckDNS + credit-safe teardown in `docs/05-deployment-and-runbook.md`.
+
 ---
 
 ## Remaining / Upcoming Phases
 
-- **None** — all v1 implementation phases (`T1.1`–`T5.4` / Phases 1–5) are complete.
+- **Phase 6 (`T6.1`):** Final `/login` & `/register` UI verification remaining for `T6.1` (`T6.2`–`T6.5` complete).

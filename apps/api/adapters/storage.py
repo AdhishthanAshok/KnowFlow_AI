@@ -197,7 +197,7 @@ class S3StorageAdapter:
         *,
         bucket: str,
         prefix: str = "",
-        region: str = "us-east-1",
+        region: str = "ap-south-1",
         endpoint_url: str = "",
         aws_access_key_id: str = "",
         aws_secret_access_key: str = "",
@@ -211,13 +211,14 @@ class S3StorageAdapter:
         if "\x00" in clean_prefix or "\\" in clean_prefix or ".." in clean_prefix.split("/"):
             raise StorageKeyError("S3 key prefix contains invalid characters.")
 
+        clean_region = region.strip() or "ap-south-1"
         self._bucket = clean_bucket
         self._prefix = clean_prefix
 
         if client is not None:
             self._client: S3ClientProtocol = client
         else:
-            client_kwargs: dict[str, Any] = {"region_name": region}
+            client_kwargs: dict[str, Any] = {"region_name": clean_region}
             if endpoint_url.strip():
                 client_kwargs["endpoint_url"] = endpoint_url.strip()
             if aws_access_key_id.strip() and aws_secret_access_key.strip():
@@ -231,7 +232,7 @@ class S3StorageAdapter:
         return cls(
             bucket=settings.S3_BUCKET_NAME,
             prefix=settings.S3_KEY_PREFIX,
-            region=settings.S3_REGION,
+            region=settings.effective_s3_region,
             endpoint_url=settings.S3_ENDPOINT_URL,
             aws_access_key_id=settings.AWS_ACCESS_KEY_ID.get_secret_value(),
             aws_secret_access_key=settings.AWS_SECRET_ACCESS_KEY.get_secret_value(),

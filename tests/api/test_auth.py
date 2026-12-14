@@ -323,7 +323,16 @@ async def test_me_returns_profile_and_rejects_missing_invalid_or_expired_tokens(
             "full_name": "Me User",
             "tenant_id": tokens["tenant_id"],
             "tenant_slug": "me-org",
+            "tenant_name": "Me Org",
             "role": "admin",
+            "memberships": [
+                {
+                    "tenant_id": tokens["tenant_id"],
+                    "tenant_slug": "me-org",
+                    "tenant_name": "Me Org",
+                    "role": "admin",
+                }
+            ],
         }
 
         me_missing = await client.get("/api/v1/auth/me")
@@ -360,3 +369,171 @@ async def test_me_returns_profile_and_rejects_missing_invalid_or_expired_tokens(
         )
         assert me_expired.status_code == 401
         assert me_expired.json()["error_code"] == "UNAUTHORIZED"
+
+
+async def test_user_centric_login_without_tenant_slug_and_multi_membership_switching(
+    db_session: AsyncSession,
+) -> None:
+    """Users can log in with email+password only and switch between authorized workspaces."""
+    app = _make_test_app(db_session)
+    transport = ASGITransport(app=app)
+
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        reg_a = await client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "multi@acme.io",
+                "password": "StrongPassword123!",
+                "full_name": "Multi User",
+                "tenant_name": "Primary Workspace",
+            },
+        )
+        assert reg_a.status_code == 201
+        primary_tokens = reg_a.json()
+
+        # Single-membership login without tenant_slug
+        direct_login = await client.post(
+            "/api/v1/auth/login",
+            json={
+                "email": "multi@acme.io",
+                "password": "StrongPassword123!",
+            },
+        )
+        assert direct_login.status_code == 200
+        assert direct_login.json()["tenant_id"] == primary_tokens["tenant_id"]
+        assert direct_login.json()["role"] == "admin"
+
+        # Create a second workspace and an unrelated third workspace
+        reg_b = await client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "owner-b@beta.io",
+                "password": "StrongPassword123!",
+                "full_name": "Owner B",
+                "tenant_name": "Secondary Workspace",
+            },
+        )
+        assert reg_b.status_code == 201
+        secondary_tenant_id = uuid.UUID(reg_b.json()["tenant_id"])
+
+        reg_c = await client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "owner-c@gamma.io",
+                "password": "StrongPassword123!",
+                "full_name": "Owner C",
+                "tenant_name": "Restricted Workspace",
+            },
+        )
+        assert reg_c.status_code == 201
+        restricted_tenant_id = reg_c.json()["tenant_id"]
+
+        multi_user = (
+            await db_session.execute(select(User).where(User.email == "multi@acme.io"))
+        ).scalar_one()
+        db_session.add(
+            Membership(
+                tenant_id=secondary_tenant_id,
+                user_id=multi_user.id,
+                role="viewer",
+            )
+        )
+        await db_session.commit()
+
+        # Multi-membership login without tenant_slug selects primary/earliest workspace
+        default_login = await client.post(
+            "/api/v1/auth/login",
+            json={
+                "email": "multi@acme.io",
+                "password": "StrongPassword123!",
+            },
+        )
+        assert default_login.status_code == 200
+        assert default_login.json()["tenant_id"] == primary_tokens["tenant_id"]
+        assert default_login.json()["role"] == "admin"
+
+        # Explicit tenant_id login selects the secondary workspace and its viewer role
+        explicit_id_login = await client.post(
+            "/api/v1/auth/login",
+            json={
+                "email": "multi@acme.io",
+                "password": "StrongPassword123!",
+                "tenant_id": str(secondary_tenant_id),
+            },
+        )
+        assert explicit_id_login.status_code == 200
+        assert explicit_id_login.json()["tenant_id"] == str(secondary_tenant_id)
+        assert explicit_id_login.json()["role"] == "viewer"
+
+        # /me lists both memberships
+        me_resp = await client.get(
+            "/api/v1/auth/me",
+            headers={"Authorization": f"Bearer {default_login.json()['access_token']}"},
+        )
+        assert me_resp.status_code == 200
+        me_data = me_resp.json()
+        assert len(me_data["memberships"]) == 2
+        assert {m["tenant_slug"] for m in me_data["memberships"]} == {
+            "primary-workspace",
+            "secondary-workspace",
+        }
+
+        # Switch from primary (admin) -> secondary (viewer)
+        switched = await client.post(
+            "/api/v1/auth/switch-tenant",
+            headers={"Authorization": f"Bearer {default_login.json()['access_token']}"},
+            json={"tenant_id": str(secondary_tenant_id)},
+        )
+        assert switched.status_code == 200
+        switched_body = switched.json()
+        assert switched_body["tenant_id"] == str(secondary_tenant_id)
+        assert switched_body["role"] == "viewer"
+
+        # Verify /me reflects switched workspace
+        me_after_switch = await client.get(
+            "/api/v1/auth/me",
+            headers={"Authorization": f"Bearer {switched_body['access_token']}"},
+        )
+        assert me_after_switch.status_code == 200
+        assert me_after_switch.json()["tenant_slug"] == "secondary-workspace"
+        assert me_after_switch.json()["role"] == "viewer"
+
+        # Cross-tenant switch to unauthorized workspace is blocked (403)
+        forbidden_switch = await client.post(
+            "/api/v1/auth/switch-tenant",
+            headers={"Authorization": f"Bearer {default_login.json()['access_token']}"},
+            json={"tenant_id": restricted_tenant_id},
+        )
+        assert forbidden_switch.status_code == 403
+
+        # Unauthenticated switch is blocked (401)
+        unauth_switch = await client.post(
+            "/api/v1/auth/switch-tenant",
+            json={"tenant_slug": "secondary-workspace"},
+        )
+        assert unauth_switch.status_code == 401
+
+
+async def test_login_without_memberships_is_rejected(db_session: AsyncSession) -> None:
+    """User with zero active memberships cannot log in."""
+    app = _make_test_app(db_session)
+    transport = ASGITransport(app=app)
+
+    orphan = User(
+        email="orphan@acme.io",
+        password_hash=hash_password("StrongPassword123!"),
+        full_name="Orphan User",
+        is_active=True,
+    )
+    db_session.add(orphan)
+    await db_session.commit()
+
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/api/v1/auth/login",
+            json={
+                "email": "orphan@acme.io",
+                "password": "StrongPassword123!",
+            },
+        )
+        assert resp.status_code == 401

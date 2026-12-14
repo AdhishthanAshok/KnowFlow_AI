@@ -244,8 +244,16 @@ async def test_rbac_matrix_member_and_viewer_denied_admin_endpoints(
             assert current_resp.json()["current_role"] == role_name
 
             list_resp = await client.get("/api/v1/tenants/members", headers=headers)
-            assert list_resp.status_code == 403
-            assert list_resp.json()["error_code"] == "FORBIDDEN"
+            assert list_resp.status_code == 200
+            list_payload = list_resp.json()
+            assert list_payload["total"] == 3
+            assert {item["tenant_id"] for item in list_payload["items"]} == {
+                admin_auth["tenant_id"]
+            }
+            assert all(
+                "password" not in item and "password_hash" not in item
+                for item in list_payload["items"]
+            )
 
             invite_resp = await client.post(
                 "/api/v1/tenants/members",
@@ -403,8 +411,17 @@ async def test_admin_membership_lifecycle_live_role_check_and_audit_logs(
             )
             user_headers = {"Authorization": f"Bearer {user_auth['access_token']}"}
 
-            # Initially viewer -> 403 on admin route.
-            denied_resp = await client.get("/api/v1/tenants/members", headers=user_headers)
+            # Initially viewer -> 403 on admin mutation route.
+            denied_resp = await client.post(
+                "/api/v1/tenants/members",
+                headers=user_headers,
+                json={
+                    "email": "blocked-by-viewer@lifecycle.io",
+                    "full_name": "Blocked User",
+                    "password": "StrongPassword123!",
+                    "role": "member",
+                },
+            )
             assert denied_resp.status_code == 403
 
             # Promote to admin -> existing token immediately gains admin access via live DB check.
@@ -416,12 +433,12 @@ async def test_admin_membership_lifecycle_live_role_check_and_audit_logs(
             assert promoted.status_code == 200
             assert promoted.json()["role"] == "admin"
 
-            members_after_promote = await client.get(
-                "/api/v1/tenants/members",
+            promote_self_check = await client.patch(
+                f"/api/v1/tenants/members/{target_user_id}",
                 headers=user_headers,
+                json={"role": "admin"},
             )
-            assert members_after_promote.status_code == 200
-            assert members_after_promote.json()["total"] == 2
+            assert promote_self_check.status_code == 200
 
             # Cannot remove or demote the last admin when only one admin remains.
             remove_user = await client.delete(
@@ -463,7 +480,7 @@ async def test_admin_membership_lifecycle_live_role_check_and_audit_logs(
                 "member_role_updated",
                 "member_removed",
             }
-            assert len(audit_rows) == 3
+            assert len(audit_rows) == 4
     finally:
         service_logger.removeHandler(capture_handler)
 
@@ -478,3 +495,146 @@ async def test_admin_membership_lifecycle_live_role_check_and_audit_logs(
     assert len(invited_logs) == 1
     assert invited_logs[0]["tenant_id"] == admin_auth["tenant_id"]
     assert invited_logs[0]["user_id"] is not None
+
+
+async def test_admin_provisions_member_who_logs_in_and_fetches_auth_me(
+    db_session: AsyncSession,
+) -> None:
+    """Admin-provisioned team member can log in via /auth/login and inspect /auth/me."""
+    app = _make_test_app(db_session)
+    transport = ASGITransport(app=app)
+
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        admin_auth = await _register_tenant(
+            client,
+            email="founder@acme-team.io",
+            tenant_name="Acme Team",
+        )
+        admin_headers = {"Authorization": f"Bearer {admin_auth['access_token']}"}
+
+        created = await client.post(
+            "/api/v1/tenants/members",
+            headers=admin_headers,
+            json={
+                "email": "employee@acme-team.io",
+                "full_name": "Elena Employee",
+                "password": "TempPassword123!",
+                "role": "member",
+            },
+        )
+        assert created.status_code == 201
+        created_data = created.json()
+        assert created_data["email"] == "employee@acme-team.io"
+        assert created_data["full_name"] == "Elena Employee"
+        assert created_data["role"] == "member"
+        assert created_data["tenant_id"] == admin_auth["tenant_id"]
+        assert created_data["is_active"] is True
+        assert "password" not in created_data
+        assert "password_hash" not in created_data
+
+        # Employee logs in without needing to know tenant_slug upfront.
+        login_resp = await client.post(
+            "/api/v1/auth/login",
+            json={
+                "email": "employee@acme-team.io",
+                "password": "TempPassword123!",
+            },
+        )
+        assert login_resp.status_code == 200
+        login_data = login_resp.json()
+        assert login_data["tenant_id"] == admin_auth["tenant_id"]
+        assert login_data["role"] == "member"
+
+        me_resp = await client.get(
+            "/api/v1/auth/me",
+            headers={"Authorization": f"Bearer {login_data['access_token']}"},
+        )
+        assert me_resp.status_code == 200
+        me_data = me_resp.json()
+        assert me_data["email"] == "employee@acme-team.io"
+        assert me_data["tenant_id"] == admin_auth["tenant_id"]
+        assert me_data["tenant_slug"] == "acme-team"
+        assert me_data["role"] == "member"
+        assert len(me_data["memberships"]) == 1
+
+
+async def test_existing_user_added_to_second_tenant_without_leakage_and_last_admin_delete_blocked(
+    db_session: AsyncSession,
+) -> None:
+    """Existing user joins a second tenant without leakage; last admin delete blocked."""
+    app = _make_test_app(db_session)
+    transport = ASGITransport(app=app)
+
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        tenant_a = await _register_tenant(
+            client,
+            email="shared.user@alpha-multi.io",
+            tenant_name="Alpha Multi",
+            full_name="Shared User",
+        )
+        tenant_b = await _register_tenant(
+            client,
+            email="owner@beta-multi.io",
+            tenant_name="Beta Multi",
+            full_name="Beta Owner",
+        )
+
+        headers_a = {"Authorization": f"Bearer {tenant_a['access_token']}"}
+        headers_b = {"Authorization": f"Bearer {tenant_b['access_token']}"}
+
+        # Add an extra member solely to Tenant A to verify Tenant B never sees them.
+        a_only = await client.post(
+            "/api/v1/tenants/members",
+            headers=headers_a,
+            json={
+                "email": "secret-a@alpha-multi.io",
+                "full_name": "Alpha Secret Member",
+                "password": "StrongPassword123!",
+                "role": "viewer",
+            },
+        )
+        assert a_only.status_code == 201
+
+        # Tenant B admin adds the existing user from Tenant A into Tenant B.
+        added_to_b = await client.post(
+            "/api/v1/tenants/members",
+            headers=headers_b,
+            json={
+                "email": "shared.user@alpha-multi.io",
+                "role": "member",
+            },
+        )
+        assert added_to_b.status_code == 201
+        assert added_to_b.json()["tenant_id"] == tenant_b["tenant_id"]
+        assert added_to_b.json()["role"] == "member"
+
+        # Duplicate add to same tenant returns 409 Conflict.
+        duplicate_add = await client.post(
+            "/api/v1/tenants/members",
+            headers=headers_b,
+            json={
+                "email": "shared.user@alpha-multi.io",
+                "role": "viewer",
+            },
+        )
+        assert duplicate_add.status_code == 409
+        assert duplicate_add.json()["error_code"] == "CONFLICT"
+
+        # Tenant B member directory contains only Tenant B members (no Tenant A leakage).
+        b_members = await client.get("/api/v1/tenants/members", headers=headers_b)
+        assert b_members.status_code == 200
+        b_emails = {item["email"] for item in b_members.json()["items"]}
+        assert b_emails == {"owner@beta-multi.io", "shared.user@alpha-multi.io"}
+        assert "secret-a@alpha-multi.io" not in b_emails
+
+        # Deleting the last active admin of Tenant A is rejected with 409 Conflict.
+        a_me = await client.get("/api/v1/auth/me", headers=headers_a)
+        assert a_me.status_code == 200
+        a_admin_user_id = a_me.json()["user_id"]
+
+        delete_last_admin = await client.delete(
+            f"/api/v1/tenants/members/{a_admin_user_id}",
+            headers=headers_a,
+        )
+        assert delete_last_admin.status_code == 409
+        assert delete_last_admin.json()["error_code"] == "CONFLICT"

@@ -18,6 +18,7 @@ import {
   RegisterRequest,
   saveStoredSession,
   setUnauthorizedHandler,
+  SwitchTenantRequest,
   TokenResponse,
 } from "@/lib/api";
 
@@ -27,6 +28,7 @@ interface AuthContextValue {
   isAuthenticated: boolean;
   login: (payload: LoginRequest) => Promise<AuthMeResponse>;
   register: (payload: RegisterRequest) => Promise<AuthMeResponse>;
+  switchTenant: (payload: SwitchTenantRequest) => Promise<AuthMeResponse>;
   logout: () => void;
   refreshUser: () => Promise<AuthMeResponse | null>;
 }
@@ -106,6 +108,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [completeAuth]
   );
 
+  const switchTenant = useCallback(
+    async (payload: SwitchTenantRequest): Promise<AuthMeResponse> => {
+      const tokens = await authApi.switchTenant(payload);
+      return completeAuth(tokens);
+    },
+    [completeAuth]
+  );
+
   const value = useMemo<AuthContextValue>(
     () => ({
       user,
@@ -113,10 +123,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       isAuthenticated: Boolean(user),
       login,
       register,
+      switchTenant,
       logout,
       refreshUser,
     }),
-    [user, isLoading, login, register, logout, refreshUser]
+    [user, isLoading, login, register, switchTenant, logout, refreshUser]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

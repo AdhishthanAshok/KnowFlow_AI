@@ -304,3 +304,67 @@ def test_get_storage_adapter_factory_from_settings(tmp_path: Path) -> None:
             aws_access_key_id="minioadmin",
             aws_secret_access_key="minioadmin",
         )
+
+
+def test_get_storage_adapter_aws_s3_iam_or_profile_resolution() -> None:
+    """When AWS keys and endpoint are empty, boto3 resolves ~/.aws/credentials or IAM role."""
+    aws_settings = Settings(
+        _env_file=None,
+        STORAGE_BACKEND="s3",
+        S3_BUCKET_NAME="knowflow-ai-docs-205286070979",
+        AWS_REGION="ap-south-1",
+        S3_ENDPOINT_URL="",
+        AWS_ACCESS_KEY_ID="",
+        AWS_SECRET_ACCESS_KEY="",
+    )
+    assert aws_settings.effective_s3_region == "ap-south-1"
+
+    with patch("apps.api.adapters.storage.boto3.client") as mock_boto_client:
+        mock_boto_client.return_value = FakeS3Client()
+        adapter = get_storage_adapter(aws_settings)
+        assert isinstance(adapter, S3StorageAdapter)
+        mock_boto_client.assert_called_once_with("s3", region_name="ap-south-1")
+
+    default_region_settings = Settings(
+        _env_file=None,
+        STORAGE_BACKEND="s3",
+        S3_BUCKET_NAME="knowflow-ai-docs-205286070979",
+        AWS_DEFAULT_REGION="ap-south-1",
+    )
+    assert default_region_settings.effective_s3_region == "ap-south-1"
+
+
+async def test_s3_adapter_handles_client_errors_and_empty_bucket() -> None:
+    with pytest.raises(StorageError):
+        S3StorageAdapter(bucket="   ", client=FakeS3Client())
+
+    class AccessDeniedS3Client(FakeS3Client):
+        def put_object(self, **kwargs: Any) -> dict[str, Any]:
+            raise ClientError({"Error": {"Code": "AccessDenied", "Message": "Denied"}}, "PutObject")
+
+        def get_object(self, **kwargs: Any) -> dict[str, Any]:
+            raise ClientError({"Error": {"Code": "AccessDenied", "Message": "Denied"}}, "GetObject")
+
+        def delete_object(self, **kwargs: Any) -> dict[str, Any]:
+            raise ClientError(
+                {"Error": {"Code": "AccessDenied", "Message": "Denied"}}, "DeleteObject"
+            )
+
+        def head_object(self, **kwargs: Any) -> dict[str, Any]:
+            raise ClientError({"Error": {"Code": "403", "Message": "Forbidden"}}, "HeadObject")
+
+    adapter = S3StorageAdapter(
+        bucket="knowflow-ai-docs-205286070979",
+        client=AccessDeniedS3Client(),
+    )
+    tenant_id = uuid4()
+    key = build_storage_key(tenant_id, uuid4(), "policy.pdf")
+
+    with pytest.raises(StorageError):
+        await adapter.put_bytes(tenant_id, key, b"data")
+    with pytest.raises(StorageError):
+        await adapter.get_bytes(tenant_id, key)
+    with pytest.raises(StorageError):
+        await adapter.delete_object(tenant_id, key)
+    with pytest.raises(StorageError):
+        await adapter.exists(tenant_id, key)

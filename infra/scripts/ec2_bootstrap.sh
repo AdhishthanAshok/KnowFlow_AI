@@ -100,4 +100,7 @@ else
   echo ".env already exists."
 fi
 
-echo "Bootstrap complete. Next: review .env and run ./infra/scripts/deploy.sh"
+echo "Bootstrap complete. Next:"
+echo "  1. Populate .env (DOMAIN_NAME=knowflow-ai.duckdns.org, DUCKDNS_TOKEN, JWT_SECRET_KEY, POSTGRES_PASSWORD, S3_BUCKET_NAME, AWS_REGION=ap-south-1)."
+echo "  2. If added to the docker group in this session, re-login or run 'newgrp docker'."
+echo "  3. Run ./infra/scripts/deploy.sh"

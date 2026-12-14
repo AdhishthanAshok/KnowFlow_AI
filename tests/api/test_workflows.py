@@ -296,3 +296,25 @@ async def test_approve_reject_rbac_conflicts_and_cross_tenant_isolation(
         )
         assert rej_resp.status_code == 200
         assert rej_resp.json()["status"] == "REJECTED"
+
+        # Status filter returns only matching tenant A runs; tenant B list is isolated
+        filtered_resp = await client.get(
+            "/api/v1/workflows/runs?status=REJECTED",
+            headers={"Authorization": f"Bearer {tenant_a['admin_token']}"},
+        )
+        assert filtered_resp.status_code == 200
+        assert filtered_resp.json()["total"] == 1
+        assert filtered_resp.json()["items"][0]["id"] == str(run_awaiting_2.id)
+
+        tenant_b_list = await client.get(
+            "/api/v1/workflows/runs",
+            headers={"Authorization": f"Bearer {tenant_b['admin_token']}"},
+        )
+        assert tenant_b_list.status_code == 200
+        assert tenant_b_list.json()["total"] == 0
+
+        # Structured error payload contract on 409/404
+        conflict_body = conflict_app.json()
+        assert "error_code" in conflict_body
+        assert "message" in conflict_body
+        assert "request_id" in conflict_body

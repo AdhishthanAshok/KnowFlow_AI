@@ -168,3 +168,15 @@
   - **Isolated Network & Caddy Proxy (`docker-compose.prod.yml` + `infra/docker/Caddyfile`):** `postgres`, `redis`, `api`, `worker`, and `web` communicate exclusively over the internal `knowflow_internal` bridge network. Only `caddy` publishes ports `80`/`443`, enforcing security headers, a `30MB` request body cap, and path-based routing (`/api/*`, `/healthz`, `/readyz`, `/docs*`, `/openapi.json` -> `api:8000`; everything else -> `web:3000`).
   - **CI/CD & Credit-Safe Ops Scripts:** `.github/workflows/ci.yml` runs `ruff check .`, `mypy --explicit-package-bases apps evals`, `alembic upgrade head`, `pytest -v`, `python -m evals.run_retrieval_eval`, `python -m evals.run_workflow_eval`, `apps/web` lint/build, and `docker compose -f docker-compose.prod.yml build` on isolated service containers. `.github/workflows/deploy.yml` and `infra/scripts/{ec2_bootstrap.sh,deploy.sh,teardown_verify.sh}` automate Ubuntu bootstrap (UFW + 2 GB swap), zero-secret-hardcoded deployments, and AWS CLI verification of zero leftover billable resources.
 - **Trade-Offs:** Single-host Caddy + Compose prioritizes `$0` Free Tier budget safety and operational simplicity over multi-node horizontal orchestration.
+
+---
+
+## ADR-15: Admin-Provisioned Team Member Credentials & Last-Admin Protection
+
+- **Context:** Multi-tenant workspaces require an enterprise-ready onboarding flow where workspace `admin`s can provision employees (`admin`, `member`, `viewer`) directly without external email/SMTP infrastructure or out-of-scope SSO/SCIM, while enforcing strict tenant isolation and preventing workspace lockout.
+- **Chosen Approach:**
+  - `POST /api/v1/tenants/members` (`admin`-only) accepts `full_name`, `email`, `password` (min 8 chars, hashed via Argon2id in `apps/api/core/security.py`), and `role`. New users receive a `users` row + `memberships` row in `ctx.tenant_id`; existing users without a membership in `ctx.tenant_id` receive a new `memberships` row without exposing cross-tenant details (`409 Conflict` if already a member).
+  - `GET /api/v1/tenants/members` is accessible to all active workspace roles (`admin`, `member`, `viewer`) scoped strictly to `ctx.tenant_id` and never returns password hashes or tokens.
+  - `PATCH` and `DELETE /api/v1/tenants/members/{user_id}` (`admin`-only) enforce `404` for cross-tenant targets and block demoting or removing the last active `admin` (`409 Conflict`), recording all mutations in `audit_logs`.
+  - In `apps/web/src/app/team/page.tsx`, admins receive a one-time **"Share Login Credentials"** summary (workspace slug, email, temporary password, role) immediately after provisioning so they can hand credentials to the employee without storing plaintext passwords anywhere.
+- **Trade-Offs:** Relies on out-of-band credential hand-off by the workspace admin rather than automated SMTP invite links, keeping v1 `$0` and zero-external-dependency while remaining cleanly extensible to email invitations later.

@@ -16,8 +16,10 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Search,
+  Users,
   X,
 } from "lucide-react";
+import { ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 
 interface NavItem {
@@ -30,6 +32,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/documents", label: "Documents", icon: FileText },
   { href: "/qa", label: "Grounded Q&A", icon: MessageSquareText },
   { href: "/approvals", label: "Approvals", icon: CheckSquare },
+  { href: "/team", label: "Team", icon: Users },
 ];
 
 interface AppShellProps {
@@ -41,12 +44,34 @@ interface AppShellProps {
 export function AppShell({ title, breadcrumb, children }: AppShellProps) {
   const pathname = usePathname();
   const router = useRouter();
-  const { user, isLoading, logout } = useAuth();
+  const { user, isLoading, logout, switchTenant } = useAuth();
 
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [switchingWorkspace, setSwitchingWorkspace] = useState(false);
+  const [switchError, setSwitchError] = useState<string | null>(null);
+
+  async function handleWorkspaceSwitch(nextTenantId: string) {
+    if (!user || nextTenantId === user.tenant_id || switchingWorkspace) {
+      return;
+    }
+    setSwitchError(null);
+    setSwitchingWorkspace(true);
+    try {
+      await switchTenant({ tenant_id: nextTenantId });
+      router.refresh();
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setSwitchError(err.message);
+      } else {
+        setSwitchError("Unable to switch workspace.");
+      }
+    } finally {
+      setSwitchingWorkspace(false);
+    }
+  }
 
   useEffect(() => {
     if (!isLoading && !user) {
@@ -221,23 +246,60 @@ export function AppShell({ title, breadcrumb, children }: AppShellProps) {
                     textOverflow: "ellipsis",
                     whiteSpace: "nowrap",
                   }}
+                  title={`${user.tenant_name} (${user.tenant_slug})`}
                 >
                   <Building2 size={14} strokeWidth={1.75} />
-                  {user.tenant_slug}
+                  {user.tenant_name || user.tenant_slug}
                 </span>
                 <span className="kf-badge kf-badge-accent">{user.role}</span>
               </div>
-              <span
-                className="kf-muted"
-                style={{
-                  fontSize: 11,
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                Tenant isolation active
-              </span>
+              {user.memberships.length > 1 ? (
+                <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                  <select
+                    aria-label="Switch active workspace"
+                    className="kf-input"
+                    value={user.tenant_id}
+                    disabled={switchingWorkspace}
+                    onChange={(e) => void handleWorkspaceSwitch(e.target.value)}
+                    style={{
+                      height: 28,
+                      fontSize: 12,
+                      padding: "0 8px",
+                    }}
+                  >
+                    {user.memberships.map((membership) => (
+                      <option
+                        key={membership.tenant_id}
+                        value={membership.tenant_id}
+                      >
+                        {membership.tenant_name} ({membership.role})
+                      </option>
+                    ))}
+                  </select>
+                  {switchError && (
+                    <span
+                      style={{
+                        fontSize: 11,
+                        color: "var(--status-error-text)",
+                      }}
+                    >
+                      {switchError}
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <span
+                  className="kf-muted"
+                  style={{
+                    fontSize: 11,
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  Tenant isolation active
+                </span>
+              )}
             </div>
           )}
         </div>

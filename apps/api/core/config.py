@@ -57,7 +57,9 @@ class Settings(BaseSettings):
     LOCAL_STORAGE_PATH: str = "./storage"
     S3_BUCKET_NAME: str = "knowflow-documents-dev"
     S3_KEY_PREFIX: str = ""
-    S3_REGION: str = "us-east-1"
+    S3_REGION: str = ""
+    AWS_REGION: str = ""
+    AWS_DEFAULT_REGION: str = ""
     S3_ENDPOINT_URL: str = ""
     AWS_ACCESS_KEY_ID: SecretStr = Field(default=SecretStr(""))
     AWS_SECRET_ACCESS_KEY: SecretStr = Field(default=SecretStr(""))
@@ -98,6 +100,15 @@ class Settings(BaseSettings):
     def cors_origins_list(self) -> list[str]:
         """Parse comma-separated CORS_ORIGINS into a clean list."""
         return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
+
+    @property
+    def effective_s3_region(self) -> str:
+        """Resolve AWS/S3 region from S3_REGION, AWS_REGION, AWS_DEFAULT_REGION, or ap-south-1."""
+        for candidate in (self.S3_REGION, self.AWS_REGION, self.AWS_DEFAULT_REGION):
+            cleaned = candidate.strip()
+            if cleaned:
+                return cleaned
+        return "ap-south-1"
 
     @property
     def effective_database_url(self) -> str:

@@ -34,6 +34,8 @@ ALL_TABLES = {
     "workflow_runs",
     "workflow_steps",
     "audit_logs",
+    "chat_threads",
+    "chat_messages",
 }
 
 TENANT_OWNED_TABLES = (
@@ -44,6 +46,8 @@ TENANT_OWNED_TABLES = (
     "workflow_runs",
     "workflow_steps",
     "audit_logs",
+    "chat_threads",
+    "chat_messages",
 )
 
 
@@ -121,6 +125,19 @@ async def test_schema_extensions_tables_indexes_and_tenant_invariants(
     chunk_indexes = {row[0]: row[1] for row in chunk_idx_res.fetchall()}
     assert "USING gin (tsv)" in chunk_indexes["ix_chunks_tsv_gin"]
     assert "USING hnsw (embedding vector_cosine_ops)" in chunk_indexes["ix_chunks_embedding_hnsw"]
+
+    for chat_table in ("chat_threads", "chat_messages"):
+        uid_nullable = (
+            await db_session.execute(
+                text(
+                    "SELECT is_nullable FROM information_schema.columns "
+                    "WHERE table_schema = 'public' "
+                    "AND table_name = :table_name AND column_name = 'user_id'"
+                ),
+                {"table_name": chat_table},
+            )
+        ).scalar_one()
+        assert uid_nullable == "NO", f"{chat_table}.user_id must be NOT NULL"
 
 
 async def test_orm_crud_constraints_and_cascade_isolation(db_session: AsyncSession) -> None:

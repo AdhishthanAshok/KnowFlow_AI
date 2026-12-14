@@ -2,8 +2,8 @@
 
 ## Current Status & Next Task
 
-- **Current Phase:** All v1 Phases Complete (Foundation `S1.1`–`S2.2` and Phases 1–5 `T1.1`–`T5.4`)
-- **Next Task to Execute:** None — all v1 implementation tasks (`T1.1`–`T5.4`) are complete and no implementation tasks are pending.
+- **Current Phase:** Phase 6 — User Logins, Persistent Chat Memory & End-to-End AWS Deployment Flow (`T6.2`, `T6.3`, `T6.4` & `T6.5` Complete; `T6.1` awaiting final verification)
+- **Next Task to Execute:** `T6.1` final `/login` & `/register` UI verification (Phase 6 / Draft 2 remaining item)
 - **Workflow Rule:** Implement, test (`ruff check`, `pytest`), review, and commit **one task at a time** in strict dependency order.
 
 ---
@@ -197,3 +197,41 @@
   - **Dependencies:** `T3.4`, `T4.5`, `T5.3`.
   - **Acceptance Criteria:** `docker compose build` passes with non-root containers; `ci.yml` runs `ruff`, `mypy`, `pytest`, and `evals/` against isolated service containers; teardown script verifies 0 paid AWS resources.
   - **Required Tests:** `docker compose build` + full `pytest` + `evals` green.
+
+--- 
+
+  #### Phase 6: User Logins, Persistent Chat Memory & End-to-End AWS Deployment Flow (Draft 2)
+- [ ] **T6.1 — Multi-Login, User Sign-Up & Workspace Switcher (Backend + `apps/web` Frontend)**
+  - **Objective:** Enable individual user login (without forcing an organization slug up front), user/workspace sign-up, and active workspace/membership switching on both the API and `apps/web` UI while preserving strict `tenant_id` scoping and RBAC (`admin`, `member`, `viewer`).
+  - **Files / Modules Affected:** `apps/api/schemas/auth.py`, `apps/api/repositories/auth_repo.py`, `apps/api/services/auth_service.py`, `apps/api/routers/auth.py`, `apps/web/src/lib/api.ts`, `apps/web/src/lib/auth-context.tsx`, `apps/web/src/components/app-shell.tsx`, `apps/web/src/app/login/page.tsx`, `apps/web/src/app/register/page.tsx`, `tests/api/test_auth.py`.
+  - **Dependencies:** T1.4, T1.5, T5.1.
+  - **Acceptance Criteria:** Users can log in with email and password, register/sign up cleanly, and switch active organization/workspace context when permitted; cross-tenant access remains blocked (`401`/`403`/`404`); `apps/web` stays thin with no direct DB/S3 calls and matches the warm-cream design system (`#F5F2EA` / `#FBFAF6` / `#EAE6DC` / `#78856A` / `6px–10px` radii).
+  - **Required Tests:** `tests/api/test_auth.py` + `npm run lint` and `npm run build` in `apps/web` + manual `/login` & `/register` UI verification.
+
+- [x] **T6.2 — Persistent Chat Threads & Message Memory (Backend Schema/API + `apps/web` `/qa` History UI)**
+  - **Objective:** Persist Q&A chat threads and messages per `tenant_id` and `user_id` in PostgreSQL via an Alembic migration and `/api/v1/qa/threads` endpoints, and wire thread creation, thread switching, and reload-safe conversation history into `/qa` (`apps/web/src/app/qa/page.tsx`).
+  - **Files / Modules Affected:** `apps/api/models/*.py`, `apps/api/migrations/versions/*_chat_memory.py`, `apps/api/schemas/qa.py`, `apps/api/repositories/chat_repo.py`, `apps/api/services/qa_service.py`, `apps/api/routers/qa.py`, `apps/web/src/lib/api.ts`, `apps/web/src/app/qa/page.tsx`, `tests/db/test_migrations.py`, `tests/api/test_qa.py`.
+  - **Dependencies:** T1.3, T3.3, T5.3, T6.1.
+  - **Acceptance Criteria:** Chat threads and messages enforce `tenant_id` + `user_id` isolation, keep bounded turn context with `0.30` evidence gate and `[doc_id:chunk_id]` citation validation, and reload cleanly in `/qa` after page refresh or re-login with citation drawer support.
+  - **Required Tests:** `tests/db/test_migrations.py`, `tests/api/test_qa.py`, and `npm run lint` + `npm run build` in `apps/web`.
+
+- [x] **T6.3 — Admin Team / Members Management & Role-Aware Workspace Controls (Backend + `apps/web` Frontend)**
+  - **Objective:** Expose tenant member directory (`GET /api/v1/tenants/members` for `admin`/`member`/`viewer`), admin member provisioning (`POST /api/v1/tenants/members` with Argon2id hashing and existing-user multi-tenant attachment), role updates (`PATCH`), and removal (`DELETE`) with last-active-admin protection and `audit_logs`, plus a thin `/team` panel (`apps/web/src/app/team/page.tsx`) with one-time credential hand-off and role-aware controls.
+  - **Files / Modules Affected:** `apps/api/routers/tenants.py`, `apps/api/services/tenant_service.py`, `apps/api/repositories/tenant_repo.py`, `apps/web/src/lib/api.ts`, `apps/web/src/components/app-shell.tsx`, `apps/web/src/app/team/page.tsx`, `tests/api/test_rbac_isolation.py`.
+  - **Dependencies:** T1.5, T5.2, T5.3, T6.1.
+  - **Acceptance Criteria:** Admins can provision users with valid roles (`admin`, `member`, `viewer`) within their `tenant_id` and hand off login credentials; `member` and `viewer` can view the tenant-scoped directory (`200`) but receive `403` on mutations (hidden/disabled in UI); cross-tenant access returns `404`; last active admin cannot be demoted or removed (`409`).
+  - **Required Tests:** `tests/api/test_rbac_isolation.py` + `npm run lint` and `npm run build` in `apps/web`.
+
+- [x] **T6.4 — Live AWS S3 Storage Integration & End-to-End Pipeline Verification (Backend + `apps/web` Frontend)**
+  - **Objective:** Configure and verify live AWS S3 (`STORAGE_BACKEND=s3`, `AWS_REGION=ap-south-1`, `knowflow-ai-docs-205286070979`, Block Public Access enabled, SSE-S3 active) across upload (`POST /api/v1/documents`), ARQ ingestion (`ingest_document_job`), `/qa` chat with persistent memory, and `/approvals` workflows, confirming clean status and error states in `apps/web`.
+  - **Files / Modules Affected:** `.env.example`, `apps/api/adapters/storage.py`, `apps/api/core/config.py`, `apps/web/src/app/documents/page.tsx`, `apps/web/src/app/qa/page.tsx`, `apps/web/src/app/approvals/page.tsx`, `tests/unit/test_storage_adapter.py`, `tests/api/test_workflows.py`.
+  - **Dependencies:** T2.1, T2.5, T4.4, T6.2, T6.3.
+  - **Acceptance Criteria:** Files upload to S3 under `tenants/{tenant_id}/documents/{document_id}/{filename}`, ingest via ARQ worker, and surface cleanly in `/documents`, `/qa`, and `/approvals`; all Python lint/type/test/eval gates and `apps/web` lint/build pass with zero leaked secrets.
+  - **Required Tests:** `.venv/bin/ruff check .`, `.venv/bin/mypy --explicit-package-bases apps evals`, `.venv/bin/pytest -q`, `python -m evals.run_retrieval_eval`, `python -m evals.run_workflow_eval`, and `npm run lint && npm run build` in `apps/web`.
+
+- [x] **T6.5 — Complete AWS EC2 + DuckDNS + Caddy + GitHub CI/CD Flow & Credit-Safe Teardown (Infra + `apps/web` Frontend)**
+  - **Objective:** Finalize and verify the full deployment flow across GitHub Actions CI/CD, a single Free Tier EC2 instance (`t3.micro`/`t2.micro` in `ap-south-1`, ports `22`, `80`, `443` only), DuckDNS dynamic domain with Caddy automatic HTTPS, and `apps/web` build/runtime env configuration, plus verified credit-safe stop/teardown checks.
+  - **Files / Modules Affected:** `.github/workflows/ci.yml`, `.github/workflows/deploy.yml`, `docker-compose.prod.yml`, `infra/docker/Caddyfile`, `infra/docker/web.Dockerfile`, `infra/scripts/ec2_bootstrap.sh`, `infra/scripts/deploy.sh`, `infra/scripts/teardown_verify.sh`, `apps/web/next.config.*`.
+  - **Dependencies:** T5.4, T6.1, T6.2, T6.3, T6.4.
+  - **Acceptance Criteria:** CI passes end-to-end; `docker compose -f docker-compose.prod.yml config` is valid; deployed stack serves `web` and `api` (`/healthz` & `/readyz`) over HTTPS on DuckDNS with internal-only DB/Redis; teardown script verifies zero unintended ongoing AWS spend.
+  - **Required Tests:** `docker compose -f docker-compose.prod.yml config`, live `/healthz` & `/readyz` checks, `infra/scripts/teardown_verify.sh`, and `npm run lint && npm run build` in `apps/web`.

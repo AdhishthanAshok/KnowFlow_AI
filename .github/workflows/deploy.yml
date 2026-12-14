@@ -23,30 +23,105 @@ jobs:
     steps:
       - name: Deploy and verify health on EC2
         uses: appleboy/ssh-action@v1.2.0
+        env:
+          TARGET_REF: ${{ github.event.inputs.branch || github.ref_name || 'main' }}
+          EC2_APP_DIR: ${{ secrets.EC2_APP_DIR || '/opt/knowflow-ai' }}
+          PROD_ENV_FILE: ${{ secrets.PROD_ENV_FILE }}
+          DOMAIN_NAME: ${{ secrets.DOMAIN_NAME }}
+          CORS_ORIGINS: ${{ secrets.CORS_ORIGINS }}
+          NEXT_PUBLIC_API_BASE_URL: ${{ secrets.NEXT_PUBLIC_API_BASE_URL }}
+          POSTGRES_USER: ${{ secrets.POSTGRES_USER }}
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+          POSTGRES_DB: ${{ secrets.POSTGRES_DB }}
+          JWT_SECRET_KEY: ${{ secrets.JWT_SECRET_KEY }}
+          STORAGE_BACKEND: ${{ secrets.STORAGE_BACKEND }}
+          S3_BUCKET_NAME: ${{ secrets.S3_BUCKET_NAME }}
+          AWS_REGION: ${{ secrets.AWS_REGION }}
+          EMBEDDING_PROVIDER: ${{ secrets.EMBEDDING_PROVIDER }}
+          LLM_PROVIDER: ${{ secrets.LLM_PROVIDER }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          DUCKDNS_SUBDOMAIN: ${{ secrets.DUCKDNS_SUBDOMAIN }}
+          DUCKDNS_TOKEN: ${{ secrets.DUCKDNS_TOKEN }}
         with:
           host: ${{ secrets.EC2_HOST }}
           username: ${{ secrets.EC2_USER }}
           key: ${{ secrets.EC2_SSH_KEY }}
           port: ${{ secrets.EC2_PORT || 22 }}
           script_stop: true
+          envs: TARGET_REF,EC2_APP_DIR,PROD_ENV_FILE,DOMAIN_NAME,CORS_ORIGINS,NEXT_PUBLIC_API_BASE_URL,POSTGRES_USER,POSTGRES_PASSWORD,POSTGRES_DB,JWT_SECRET_KEY,STORAGE_BACKEND,S3_BUCKET_NAME,AWS_REGION,EMBEDDING_PROVIDER,LLM_PROVIDER,GEMINI_API_KEY,DUCKDNS_SUBDOMAIN,DUCKDNS_TOKEN
           script: |
             set -euo pipefail
-            APP_DIR="${{ secrets.EC2_APP_DIR || '/opt/knowflow-ai' }}"
-            BRANCH="${{ github.event.inputs.branch || 'main' }}"
+            umask 077
+
+            APP_DIR="${EC2_APP_DIR:-/opt/knowflow-ai}"
+            REF="${TARGET_REF:-main}"
 
             cd "${APP_DIR}"
-            git fetch origin
-            git checkout "${BRANCH}"
-            git pull --ff-only origin "${BRANCH}"
+            git fetch --tags origin
+            git checkout "${REF}"
+            if git show-ref --verify --quiet "refs/remotes/origin/${REF}"; then
+              git pull --ff-only origin "${REF}"
+            fi
+
+            if [[ -n "${PROD_ENV_FILE:-}" ]]; then
+              printf '%s\n' "${PROD_ENV_FILE}" > .env.tmp
+              chmod 600 .env.tmp
+              mv .env.tmp .env
+            elif [[ ! -f .env ]] && [[ -f .env.example ]]; then
+              cp .env.example .env
+              chmod 600 .env
+            fi
+
+            if [[ ! -f .env ]]; then
+              echo "ERROR: .env is missing on EC2 and PROD_ENV_FILE secret was not provided." >&2
+              exit 1
+            fi
+
+            python3 - <<'PY'
+            import os
+            from pathlib import Path
+
+            env_path = Path(".env")
+            lines = env_path.read_text(encoding="utf-8").splitlines()
+            keys = [
+                "DOMAIN_NAME",
+                "CORS_ORIGINS",
+                "NEXT_PUBLIC_API_BASE_URL",
+                "POSTGRES_USER",
+                "POSTGRES_PASSWORD",
+                "POSTGRES_DB",
+                "JWT_SECRET_KEY",
+                "STORAGE_BACKEND",
+                "S3_BUCKET_NAME",
+                "AWS_REGION",
+                "EMBEDDING_PROVIDER",
+                "LLM_PROVIDER",
+                "GEMINI_API_KEY",
+                "DUCKDNS_SUBDOMAIN",
+                "DUCKDNS_TOKEN",
+            ]
+            updates = {k: os.environ[k] for k in keys if os.environ.get(k, "") != ""}
+            if updates:
+                seen = set()
+                new_lines = []
+                for line in lines:
+                    stripped = line.strip()
+                    if stripped and not stripped.startswith("#") and "=" in line:
+                        k = line.split("=", 1)[0].strip()
+                        if k in updates:
+                            new_lines.append(f"{k}={updates[k]}")
+                            seen.add(k)
+                            continue
+                    new_lines.append(line)
+                for k, v in updates.items():
+                    if k not in seen:
+                        new_lines.append(f"{k}={v}")
+                tmp_path = Path(".env.tmp")
+                tmp_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+                os.chmod(tmp_path, 0o600)
+                tmp_path.replace(env_path)
+            PY
+            chmod 600 .env
 
             chmod +x infra/scripts/*.sh
             SKIP_GIT_PULL=1 ./infra/scripts/deploy.sh
-
-            DOMAIN="${{ secrets.DOMAIN_NAME || 'localhost' }}"
-            if [ "${DOMAIN}" != "localhost" ]; then
-              curl -fsS --retry 5 --retry-delay 5 "https://${DOMAIN}/healthz"
-              curl -fsS --retry 5 --retry-delay 5 "https://${DOMAIN}/readyz"
-            else
-              curl -fsS --retry 5 --retry-delay 5 "http://127.0.0.1/healthz"
-              curl -fsS --retry 5 --retry-delay 5 "http://127.0.0.1/readyz"
-            fi

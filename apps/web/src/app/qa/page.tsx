@@ -1,29 +1,43 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
   BookOpen,
+  Check,
   FileText,
   Loader2,
+  MessageSquarePlus,
   MessageSquareText,
+  Pencil,
   Send,
   ShieldAlert,
+  Trash2,
   X,
 } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { QAAnswerContent } from "@/components/qa-answer-content";
-import { ApiError, qaApi, QACitation, QAQueryResponse } from "@/lib/api";
+import {
+  ApiError,
+  ChatMessageResponse,
+  ChatThreadSummary,
+  qaApi,
+  QACitation,
+  QAQueryResponse,
+} from "@/lib/api";
+import { useAuth } from "@/lib/auth-context";
+
+interface ParsedBackendError {
+  errorCode: string;
+  message: string;
+  requestId: string | null;
+}
 
 interface QAMessage {
   id: string;
   question: string;
   response?: QAQueryResponse;
-  error?: {
-    errorCode: string;
-    message: string;
-    requestId: string | null;
-  };
+  error?: ParsedBackendError;
   createdAt: string;
 }
 
@@ -34,7 +48,97 @@ function formatScore(value: number | null | undefined): string {
   return value.toFixed(3);
 }
 
+function formatTimestamp(isoOrTime: string): string {
+  const date = new Date(isoOrTime);
+  if (Number.isNaN(date.getTime())) {
+    return isoOrTime;
+  }
+  return date.toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function formatThreadDate(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return "";
+  }
+  return date.toLocaleDateString([], {
+    month: "short",
+    day: "numeric",
+  });
+}
+
+function toParsedError(err: unknown, fallback: string): ParsedBackendError {
+  if (err instanceof ApiError) {
+    return {
+      errorCode: err.errorCode,
+      message: err.message,
+      requestId: err.requestId,
+    };
+  }
+  return {
+    errorCode: "UNKNOWN_ERROR",
+    message: err instanceof Error ? err.message : fallback,
+    requestId: null,
+  };
+}
+
+function pairThreadMessages(messages: ChatMessageResponse[]): QAMessage[] {
+  const paired: QAMessage[] = [];
+  for (let i = 0; i < messages.length; i += 1) {
+    const current = messages[i];
+    if (current.role !== "user") {
+      continue;
+    }
+    const next = messages[i + 1];
+    const assistant = next && next.role === "assistant" ? next : null;
+    if (assistant) {
+      i += 1;
+    }
+
+    paired.push({
+      id: current.id,
+      question: current.content,
+      createdAt: formatTimestamp(current.created_at),
+      response: assistant
+        ? {
+            answer: assistant.content,
+            grounded: Boolean(assistant.grounded),
+            refusal_reason: assistant.refusal_reason ?? null,
+            citations: assistant.citations ?? [],
+            thread_id: assistant.thread_id,
+            telemetry: {
+              tokens_used: assistant.tokens_used,
+              latency_ms: assistant.latency_ms,
+              estimated_cost_usd: assistant.estimated_cost_usd,
+              embedding_tokens: 0,
+              llm_tokens: 0,
+              retrieved_count: assistant.citations?.length ?? 0,
+              top_score: assistant.citations?.[0]?.score ?? 0,
+            },
+          }
+        : undefined,
+    });
+  }
+  return paired;
+}
+
 export default function QAPage() {
+  const { user } = useAuth();
+  const activeTenantId = user?.tenant_id ?? null;
+
+  const [threads, setThreads] = useState<ChatThreadSummary[]>([]);
+  const [threadsLoading, setThreadsLoading] = useState(false);
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [threadMessagesLoading, setThreadMessagesLoading] = useState(false);
+  const [threadError, setThreadError] = useState<ParsedBackendError | null>(null);
+
+  const [editingThreadId, setEditingThreadId] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState("");
+  const [busyThreadId, setBusyThreadId] = useState<string | null>(null);
+
   const [question, setQuestion] = useState("");
   const [topK, setTopK] = useState<number>(5);
   const [messages, setMessages] = useState<QAMessage[]>([]);
@@ -49,6 +153,129 @@ export default function QAPage() {
     activeCitations[0] ??
     null;
 
+  const loadThreadDetail = useCallback(async (threadId: string) => {
+    setThreadMessagesLoading(true);
+    setThreadError(null);
+    setActiveThreadId(threadId);
+    setDrawerOpen(false);
+    setActiveCitations([]);
+    setSelectedCitationId(null);
+
+    try {
+      const detail = await qaApi.getThread(threadId);
+      setMessages(pairThreadMessages(detail.messages));
+    } catch (err) {
+      setThreadError(toParsedError(err, "Failed to load conversation history."));
+    } finally {
+      setThreadMessagesLoading(false);
+    }
+  }, []);
+
+  const refreshThreads = useCallback(async () => {
+    const res = await qaApi.listThreads({ limit: 50, offset: 0 });
+    setThreads(res.items);
+    return res.items;
+  }, []);
+
+  useEffect(() => {
+    if (!activeTenantId) {
+      return;
+    }
+
+    let cancelled = false;
+    setThreads([]);
+    setActiveThreadId(null);
+    setMessages([]);
+    setDrawerOpen(false);
+    setActiveCitations([]);
+    setSelectedCitationId(null);
+    setThreadError(null);
+    setThreadsLoading(true);
+
+    void (async () => {
+      try {
+        const items = await refreshThreads();
+        if (cancelled) {
+          return;
+        }
+        if (items.length > 0) {
+          await loadThreadDetail(items[0].id);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setThreadError(toParsedError(err, "Failed to load chat threads."));
+        }
+      } finally {
+        if (!cancelled) {
+          setThreadsLoading(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTenantId, loadThreadDetail, refreshThreads]);
+
+  function handleNewChat() {
+    setActiveThreadId(null);
+    setMessages([]);
+    setDrawerOpen(false);
+    setActiveCitations([]);
+    setSelectedCitationId(null);
+    setThreadError(null);
+  }
+
+  function startRename(thread: ChatThreadSummary, event: React.MouseEvent) {
+    event.stopPropagation();
+    setEditingThreadId(thread.id);
+    setEditingTitle(thread.title);
+    setThreadError(null);
+  }
+
+  async function submitRename(threadId: string) {
+    const trimmed = editingTitle.trim();
+    if (!trimmed) {
+      setEditingThreadId(null);
+      return;
+    }
+    setBusyThreadId(threadId);
+    setThreadError(null);
+    try {
+      const updated = await qaApi.renameThread(threadId, { title: trimmed });
+      setThreads((prev) =>
+        prev.map((t) => (t.id === threadId ? updated : t))
+      );
+      setEditingThreadId(null);
+    } catch (err) {
+      setThreadError(toParsedError(err, "Failed to rename thread."));
+    } finally {
+      setBusyThreadId(null);
+    }
+  }
+
+  async function handleDeleteThread(threadId: string, event: React.MouseEvent) {
+    event.stopPropagation();
+    setBusyThreadId(threadId);
+    setThreadError(null);
+    try {
+      await qaApi.deleteThread(threadId);
+      const remaining = threads.filter((t) => t.id !== threadId);
+      setThreads(remaining);
+      if (activeThreadId === threadId) {
+        if (remaining.length > 0) {
+          await loadThreadDetail(remaining[0].id);
+        } else {
+          handleNewChat();
+        }
+      }
+    } catch (err) {
+      setThreadError(toParsedError(err, "Failed to delete thread."));
+    } finally {
+      setBusyThreadId(null);
+    }
+  }
+
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
     const trimmed = question.trim();
@@ -59,6 +286,7 @@ export default function QAPage() {
     const messageId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     setQuestion("");
     setIsSubmitting(true);
+    setThreadError(null);
 
     setMessages((prev) => [
       ...prev,
@@ -73,9 +301,18 @@ export default function QAPage() {
     ]);
 
     try {
+      let targetThreadId = activeThreadId;
+      if (!targetThreadId) {
+        const created = await qaApi.createThread();
+        targetThreadId = created.id;
+        setActiveThreadId(created.id);
+        setThreads((prev) => [created, ...prev]);
+      }
+
       const response = await qaApi.query({
         question: trimmed,
         top_k: topK,
+        thread_id: targetThreadId,
       });
 
       setMessages((prev) =>
@@ -89,23 +326,14 @@ export default function QAPage() {
         setSelectedCitationId(response.citations[0].chunk_id);
         setDrawerOpen(true);
       }
-    } catch (err) {
-      const parsedError =
-        err instanceof ApiError
-          ? {
-              errorCode: err.errorCode,
-              message: err.message,
-              requestId: err.requestId,
-            }
-          : {
-              errorCode: "UNKNOWN_ERROR",
-              message:
-                err instanceof Error
-                  ? err.message
-                  : "Failed to query knowledge base.",
-              requestId: null,
-            };
 
+      try {
+        await refreshThreads();
+      } catch {
+        // Non-fatal: thread list refresh failure shouldn't hide the Q&A response
+      }
+    } catch (err) {
+      const parsedError = toParsedError(err, "Failed to query knowledge base.");
       setMessages((prev) =>
         prev.map((msg) =>
           msg.id === messageId ? { ...msg, error: parsedError } : msg
@@ -127,11 +355,270 @@ export default function QAPage() {
       <div
         style={{
           display: "grid",
-          gridTemplateColumns: drawerOpen ? "minmax(0, 1fr) 360px" : "minmax(0, 1fr)",
+          gridTemplateColumns: drawerOpen
+            ? "260px minmax(0, 1fr) 360px"
+            : "260px minmax(0, 1fr)",
           gap: 20,
           alignItems: "start",
         }}
       >
+        {/* Left Thread History Rail */}
+        <aside
+          className="kf-card"
+          aria-label="Chat Thread History"
+          style={{
+            position: "sticky",
+            top: 20,
+            backgroundColor: "var(--bg-rail)",
+            display: "flex",
+            flexDirection: "column",
+            maxHeight: "calc(100vh - 104px)",
+            overflow: "hidden",
+          }}
+        >
+          <div
+            style={{
+              padding: "12px 12px 10px",
+              borderBottom: "1px solid var(--border-subtle)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+            }}
+          >
+            <span
+              style={{
+                fontSize: 12,
+                fontWeight: 600,
+                color: "var(--text-secondary)",
+                letterSpacing: "0.02em",
+                textTransform: "uppercase",
+              }}
+            >
+              History
+            </span>
+            <button
+              type="button"
+              className="kf-btn kf-btn-primary"
+              onClick={handleNewChat}
+              disabled={isSubmitting}
+              style={{ padding: "5px 10px", fontSize: 12 }}
+            >
+              <MessageSquarePlus size={14} strokeWidth={1.75} />
+              New Chat
+            </button>
+          </div>
+
+          <div
+            style={{
+              padding: 8,
+              overflowY: "auto",
+              display: "flex",
+              flexDirection: "column",
+              gap: 4,
+            }}
+          >
+            {threadsLoading ? (
+              <div
+                className="kf-muted"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  padding: "16px 8px",
+                  fontSize: 12,
+                }}
+              >
+                <Loader2 size={14} className="kf-spin" />
+                Loading threads...
+              </div>
+            ) : threads.length === 0 ? (
+              <div
+                className="kf-muted"
+                style={{
+                  padding: "16px 8px",
+                  fontSize: 12,
+                  lineHeight: 1.5,
+                  textAlign: "center",
+                }}
+              >
+                No saved conversations yet. Ask a question to start a persistent thread.
+              </div>
+            ) : (
+              threads.map((thread) => {
+                const isActive = activeThreadId === thread.id;
+                const isEditing = editingThreadId === thread.id;
+                const isBusy = busyThreadId === thread.id;
+
+                return (
+                  <div
+                    key={thread.id}
+                    onClick={() => {
+                      if (!isEditing && !isBusy && activeThreadId !== thread.id) {
+                        void loadThreadDetail(thread.id);
+                      }
+                    }}
+                    style={{
+                      padding: "8px 10px",
+                      borderRadius: "var(--radius-md)",
+                      border: isActive
+                        ? "1px solid var(--accent)"
+                        : "1px solid transparent",
+                      backgroundColor: isActive
+                        ? "var(--bg-surface)"
+                        : "transparent",
+                      cursor: isEditing ? "default" : "pointer",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 4,
+                      transition: "background-color 0.15s ease, border-color 0.15s ease",
+                    }}
+                  >
+                    {isEditing ? (
+                      <div
+                        style={{ display: "flex", alignItems: "center", gap: 4 }}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <input
+                          type="text"
+                          className="kf-input"
+                          value={editingTitle}
+                          onChange={(e) => setEditingTitle(e.target.value)}
+                          maxLength={200}
+                          autoFocus
+                          style={{
+                            padding: "4px 6px",
+                            fontSize: 12,
+                            flex: 1,
+                            minWidth: 0,
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              void submitRename(thread.id);
+                            } else if (e.key === "Escape") {
+                              setEditingThreadId(null);
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          aria-label="Save thread title"
+                          onClick={() => void submitRename(thread.id)}
+                          disabled={isBusy}
+                          style={{
+                            border: "none",
+                            background: "transparent",
+                            cursor: "pointer",
+                            padding: 3,
+                            color: "var(--accent)",
+                            display: "flex",
+                          }}
+                        >
+                          <Check size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Cancel rename"
+                          onClick={() => setEditingThreadId(null)}
+                          style={{
+                            border: "none",
+                            background: "transparent",
+                            cursor: "pointer",
+                            padding: 3,
+                            color: "var(--text-secondary)",
+                            display: "flex",
+                          }}
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
+                    ) : (
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "flex-start",
+                          justifyContent: "space-between",
+                          gap: 6,
+                        }}
+                      >
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div
+                            style={{
+                              fontSize: 12.5,
+                              fontWeight: isActive ? 600 : 500,
+                              color: "var(--text-primary)",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                            title={thread.title}
+                          >
+                            {thread.title}
+                          </div>
+                          <div className="kf-muted" style={{ fontSize: 11 }}>
+                            {formatThreadDate(thread.updated_at)}
+                          </div>
+                        </div>
+
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 2,
+                            flexShrink: 0,
+                          }}
+                        >
+                          <button
+                            type="button"
+                            aria-label={`Rename ${thread.title}`}
+                            title="Rename thread"
+                            onClick={(e) => startRename(thread, e)}
+                            disabled={isBusy}
+                            style={{
+                              border: "none",
+                              background: "transparent",
+                              cursor: "pointer",
+                              padding: 3,
+                              borderRadius: "var(--radius-sm)",
+                              color: "var(--text-secondary)",
+                              display: "flex",
+                            }}
+                          >
+                            <Pencil size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Delete ${thread.title}`}
+                            title="Delete thread"
+                            onClick={(e) => void handleDeleteThread(thread.id, e)}
+                            disabled={isBusy}
+                            style={{
+                              border: "none",
+                              background: "transparent",
+                              cursor: "pointer",
+                              padding: 3,
+                              borderRadius: "var(--radius-sm)",
+                              color: "var(--text-secondary)",
+                              display: "flex",
+                            }}
+                          >
+                            {isBusy ? (
+                              <Loader2 size={12} className="kf-spin" />
+                            ) : (
+                              <Trash2 size={12} />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </aside>
+
         {/* Main Q&A Column */}
         <div style={{ display: "flex", flexDirection: "column", gap: 16, minWidth: 0 }}>
           <div
@@ -164,6 +651,34 @@ export default function QAPage() {
               </button>
             )}
           </div>
+
+          {threadError && (
+            <div
+              role="alert"
+              style={{
+                backgroundColor: "var(--status-error-bg)",
+                border: "1px solid var(--status-error-border)",
+                color: "var(--status-error-text)",
+                borderRadius: "var(--radius-md)",
+                padding: "10px 12px",
+                fontSize: 13,
+                display: "flex",
+                flexDirection: "column",
+                gap: 4,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
+                <ShieldAlert size={15} />
+                <span>{threadError.errorCode}</span>
+              </div>
+              <div>{threadError.message}</div>
+              {threadError.requestId && (
+                <div className="kf-mono" style={{ fontSize: 11, opacity: 0.85 }}>
+                  request_id: {threadError.requestId}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Question Input Card */}
           <form
@@ -255,8 +770,24 @@ export default function QAPage() {
             </div>
           </form>
 
-          {/* Chat Stream or Empty State */}
-          {messages.length === 0 ? (
+          {/* Chat Stream or Empty / Loading State */}
+          {threadMessagesLoading ? (
+            <section
+              className="kf-card kf-card-pad"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                padding: "48px 24px",
+                gap: 10,
+              }}
+            >
+              <Loader2 size={18} className="kf-spin" />
+              <span className="kf-muted" style={{ fontSize: 13 }}>
+                Loading saved conversation...
+              </span>
+            </section>
+          ) : messages.length === 0 ? (
             <section
               className="kf-card kf-card-pad"
               style={{
@@ -314,9 +845,30 @@ export default function QAPage() {
                     <div style={{ fontWeight: 600, fontSize: 14, color: "var(--text-primary)" }}>
                       {msg.question}
                     </div>
-                    <span className="kf-muted" style={{ fontSize: 11, flexShrink: 0 }}>
-                      {msg.createdAt}
-                    </span>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+                      {msg.response && (
+                        <span
+                          className="kf-badge"
+                          style={{
+                            fontSize: 11,
+                            backgroundColor: msg.response.grounded
+                              ? "var(--status-success-bg)"
+                              : "var(--status-warning-bg)",
+                            color: msg.response.grounded
+                              ? "var(--status-success-text)"
+                              : "var(--status-warning-text)",
+                            borderColor: msg.response.grounded
+                              ? "var(--status-success-border)"
+                              : "var(--status-warning-border)",
+                          }}
+                        >
+                          {msg.response.grounded ? "GROUNDED" : "INSUFFICIENT_CONTEXT"}
+                        </span>
+                      )}
+                      <span className="kf-muted" style={{ fontSize: 11 }}>
+                        {msg.createdAt}
+                      </span>
+                    </div>
                   </div>
 
                   {/* Loading State */}

@@ -19,8 +19,9 @@
 |                         FastAPI Application (apps/api)                      |
 |  +-----------------+   +-------------------+   +-------------------------+  |
 |  | Auth & RBAC Dep |   | Routers (v1 REST) |   | RAG Query Service       |  |
-|  | JWT -> tenant_id|   | /auth /docs /qa   |   | Hybrid Search + Ground  |  |
-|  +-----------------+   | /workflows /health|   +-------------------------+  |
+|  | JWT -> tenant_id|   | /auth /tenants    | Hybrid Search + Ground  |  |
+|  +-----------------+   | /docs /qa /health |   +-------------------------+  |
+|                        | /workflows        |               |                |
 |                        +---------+---------+               |                |
 |                                  |                         |                |
 |                        +---------v---------+               |                |
@@ -62,6 +63,7 @@
 | Operation | Execution Path | Target Latency | Reason |
 | :--- | :--- | :--- | :--- |
 | Auth (Login / Refresh / Me) | Sync (FastAPI) | `< 150ms` | Immediate session issuance. |
+| Tenant & Team Members (`/tenants/*`) | Sync (FastAPI -> PostgreSQL) | `< 150ms` | Indexed tenant-scoped directory, Argon2id provisioning, and audit logging. |
 | Document Upload | Sync upload to S3 + DB insert (`PENDING`) + ARQ enqueue -> `202 Accepted` | `< 300ms` | Parsing/embedding are CPU/IO heavy. |
 | Document Status / List | Sync (FastAPI -> PostgreSQL) | `< 100ms` | Indexed tenant-scoped read. |
 | RAG Q&A Query | Sync (FastAPI -> Hybrid Search -> LLM) | `1s - 4s` | Interactive user query; bounded `top_k` & max tokens. |

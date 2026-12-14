@@ -11,12 +11,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from apps.api.core.config import Settings, get_settings
 from apps.api.core.exceptions import UnauthorizedError
 from apps.api.db.session import get_db_session
+from apps.api.dependencies.auth import AuthContext, get_current_context
 from apps.api.repositories.auth_repo import AuthRepository
 from apps.api.schemas.auth import (
     AuthMeResponse,
     LoginRequest,
     RefreshRequest,
     RegisterRequest,
+    SwitchTenantRequest,
     TokenResponse,
 )
 from apps.api.services.auth_service import AuthService
@@ -56,8 +58,26 @@ async def login(
     payload: LoginRequest,
     auth_service: Annotated[AuthService, Depends(get_auth_service)],
 ) -> TokenResponse:
-    """Authenticate user credentials against a specific tenant_slug."""
+    """Authenticate user credentials and resolve or validate workspace membership."""
     return await auth_service.login(payload)
+
+
+@router.post(
+    "/switch-tenant",
+    response_model=TokenResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def switch_tenant(
+    payload: SwitchTenantRequest,
+    context: Annotated[AuthContext, Depends(get_current_context)],
+    auth_service: Annotated[AuthService, Depends(get_auth_service)],
+) -> TokenResponse:
+    """Switch active workspace for the authenticated user after verifying membership."""
+    return await auth_service.switch_tenant(
+        user_id=context.user_id,
+        current_tenant_id=context.tenant_id,
+        payload=payload,
+    )
 
 
 @router.post(

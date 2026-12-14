@@ -12,7 +12,8 @@ Every authenticated user belongs to a tenant via `memberships` with one of three
 
 | Capability | `admin` | `member` | `viewer` |
 | :--- | :---: | :---: | :---: |
-| Manage tenant settings & invite/remove members | Yes | No | No |
+| Manage tenant settings & provision/remove members | Yes | No | No |
+| View workspace member directory (`/api/v1/tenants/members`) | Yes | Yes | Yes |
 | Upload, re-index, and delete documents | Yes | Yes | No |
 | View documents & ingestion job status | Yes | Yes | Yes |
 | Query RAG Q&A (`/api/v1/qa/query`) | Yes | Yes | Yes |
@@ -30,7 +31,8 @@ Every authenticated user belongs to a tenant via `memberships` with one of three
 ### FR-1: Multi-Tenant Auth & Membership
 - Email + password registration/login issuing short-lived JWT access tokens (`15 min`) and refresh tokens (`7 days`) with `user_id`, `tenant_id`, and `role` claims.
 - Tenant creation bootstrap (creates tenant + initial `admin` membership atomically).
-- Member invitation/role management by `admin`.
+- **Admin Team Provisioning & Credential Hand-Off:** Workspace `admin` users can provision employees directly in `/team` (`POST /api/v1/tenants/members`) with `full_name`, `email`, `password` (min 8 chars, Argon2id-hashed), and `role` (`admin`, `member`, `viewer`), receive a one-time credential summary (workspace slug, email, initial password, role) to hand off to the employee, update member roles (`PATCH`), and remove members (`DELETE`) with last-active-admin protection. Existing users can be attached to additional workspaces without exposing cross-tenant details.
+- All authenticated workspace roles (`admin`, `member`, `viewer`) can view the read-only member directory scoped to their active `tenant_id`.
 
 ### FR-2: Async Document Ingestion Pipeline
 - Upload `.pdf`, `.md`, `.txt`, and `.docx` files up to `25 MB` via multipart upload.

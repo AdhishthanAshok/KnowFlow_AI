@@ -85,7 +85,7 @@ export default function RegisterPage() {
     } catch (err) {
       if (err instanceof ApiError) {
         const ref = err.requestId ? ` (ref: ${err.requestId})` : "";
-        setFormError(`${err.message}${ref}`);
+        setFormError(`[${err.errorCode}] ${err.message}${ref}`);
       } else {
         setFormError(
           "Unable to create workspace. Check your connection and try again."

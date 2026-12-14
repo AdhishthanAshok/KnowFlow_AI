@@ -47,15 +47,57 @@ function formatTimestamp(iso: string): string {
   });
 }
 
-function formatApiError(err: unknown): string {
+interface ParsedBackendError {
+  errorCode: string;
+  message: string;
+  requestId: string | null;
+}
+
+function toParsedError(err: unknown, fallback: string): ParsedBackendError {
   if (err instanceof ApiError) {
-    const reqPart = err.requestId ? ` (ref: ${err.requestId})` : "";
-    return `[${err.errorCode}] ${err.message}${reqPart}`;
+    return {
+      errorCode: err.errorCode,
+      message: err.message,
+      requestId: err.requestId,
+    };
   }
-  if (err instanceof Error) {
-    return err.message;
-  }
-  return "An unexpected error occurred.";
+  return {
+    errorCode: "UNKNOWN_ERROR",
+    message: err instanceof Error ? err.message : fallback,
+    requestId: null,
+  };
+}
+
+function StructuredErrorAlert({
+  error,
+  style,
+}: {
+  error: ParsedBackendError;
+  style?: React.CSSProperties;
+}) {
+  return (
+    <div
+      className="kf-alert kf-alert-error"
+      role="alert"
+      style={{
+        flexDirection: "column",
+        alignItems: "flex-start",
+        gap: 4,
+        ...style,
+      }}
+    >
+      <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
+        <AlertCircle size={15} strokeWidth={1.75} />
+        <span>{error.errorCode}</span>
+      </div>
+      <div>{error.message}</div>
+      {error.requestId && (
+        <div className="kf-mono" style={{ fontSize: 11, opacity: 0.85 }}>
+          request_id: {error.requestId}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function isActiveStatus(status: DocumentStatus): boolean {
@@ -118,7 +160,7 @@ export default function DocumentsPage() {
   const [total, setTotal] = useState<number>(0);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
-  const [listError, setListError] = useState<string | null>(null);
+  const [listError, setListError] = useState<ParsedBackendError | null>(null);
 
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("ALL");
@@ -128,19 +170,19 @@ export default function DocumentsPage() {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [uploadTitle, setUploadTitle] = useState<string>("");
   const [isUploading, setIsUploading] = useState<boolean>(false);
-  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<ParsedBackendError | null>(null);
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Inspect drawer/modal state
   const [inspectDoc, setInspectDoc] = useState<DocumentDetailResponse | null>(null);
   const [isInspectLoading, setIsInspectLoading] = useState<boolean>(false);
-  const [inspectError, setInspectError] = useState<string | null>(null);
+  const [inspectError, setInspectError] = useState<ParsedBackendError | null>(null);
 
   // Delete confirmation state
   const [deleteTarget, setDeleteTarget] = useState<DocumentListItem | null>(null);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<ParsedBackendError | null>(null);
 
   const fetchDocuments = useCallback(
     async (options?: { silent?: boolean }) => {
@@ -157,7 +199,7 @@ export default function DocumentsPage() {
         setTotal(res.total);
         setListError(null);
       } catch (err) {
-        setListError(formatApiError(err));
+        setListError(toParsedError(err, "Failed to load documents."));
       } finally {
         setIsLoading(false);
         setIsRefreshing(false);
@@ -187,18 +229,20 @@ export default function DocumentsPage() {
   }, [user, hasActiveJobs, fetchDocuments]);
 
   // Also refresh open inspect drawer if its job is active
+  const inspectDocId = inspectDoc?.id ?? null;
+  const inspectDocStatus = inspectDoc?.status ?? null;
   useEffect(() => {
-    if (!inspectDoc || !isActiveStatus(inspectDoc.status)) return;
+    if (!inspectDocId || !inspectDocStatus || !isActiveStatus(inspectDocStatus)) return;
     const timer = window.setInterval(async () => {
       try {
-        const updated = await documentsApi.get(inspectDoc.id);
+        const updated = await documentsApi.get(inspectDocId);
         setInspectDoc(updated);
       } catch {
         // Ignore transient polling errors in detail drawer
       }
     }, POLL_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [inspectDoc]);
+  }, [inspectDocId, inspectDocStatus]);
 
   const filteredDocuments = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -236,7 +280,11 @@ export default function DocumentsPage() {
     }
     const validationError = validateFile(file);
     if (validationError) {
-      setUploadError(validationError);
+      setUploadError({
+        errorCode: "VALIDATION_ERROR",
+        message: validationError,
+        requestId: null,
+      });
       setSelectedFile(null);
       return;
     }
@@ -246,12 +294,20 @@ export default function DocumentsPage() {
   const handleUploadSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedFile) {
-      setUploadError("Please select a file to upload.");
+      setUploadError({
+        errorCode: "VALIDATION_ERROR",
+        message: "Please select a file to upload.",
+        requestId: null,
+      });
       return;
     }
     const validationError = validateFile(selectedFile);
     if (validationError) {
-      setUploadError(validationError);
+      setUploadError({
+        errorCode: "VALIDATION_ERROR",
+        message: validationError,
+        requestId: null,
+      });
       return;
     }
 
@@ -274,7 +330,7 @@ export default function DocumentsPage() {
       );
       await fetchDocuments({ silent: true });
     } catch (err) {
-      setUploadError(formatApiError(err));
+      setUploadError(toParsedError(err, "Failed to upload document."));
     } finally {
       setIsUploading(false);
     }
@@ -287,7 +343,7 @@ export default function DocumentsPage() {
       const detail = await documentsApi.get(documentId);
       setInspectDoc(detail);
     } catch (err) {
-      setInspectError(formatApiError(err));
+      setInspectError(toParsedError(err, "Failed to load document details."));
     } finally {
       setIsInspectLoading(false);
     }
@@ -305,7 +361,7 @@ export default function DocumentsPage() {
       setDeleteTarget(null);
       await fetchDocuments({ silent: true });
     } catch (err) {
-      setDeleteError(formatApiError(err));
+      setDeleteError(toParsedError(err, "Failed to delete document."));
     } finally {
       setIsDeleting(false);
     }
@@ -395,12 +451,7 @@ export default function DocumentsPage() {
         )}
 
         {/* List Error */}
-        {listError && (
-          <div className="kf-alert kf-alert-error" role="alert">
-            <AlertCircle size={16} strokeWidth={1.75} />
-            <span>{listError}</span>
-          </div>
-        )}
+        {listError && <StructuredErrorAlert error={listError} />}
 
         {/* Search & Status Filter Bar */}
         <section
@@ -704,12 +755,7 @@ export default function DocumentsPage() {
               onSubmit={handleUploadSubmit}
               style={{ display: "flex", flexDirection: "column", gap: 16 }}
             >
-              {uploadError && (
-                <div className="kf-alert kf-alert-error" role="alert">
-                  <AlertCircle size={16} strokeWidth={1.75} />
-                  <span>{uploadError}</span>
-                </div>
-              )}
+              {uploadError && <StructuredErrorAlert error={uploadError} />}
 
               <div className="kf-field">
                 <label htmlFor="doc-file" className="kf-label">
@@ -822,10 +868,7 @@ export default function DocumentsPage() {
             {isInspectLoading ? (
               <p className="kf-muted">Loading document metadata...</p>
             ) : inspectError ? (
-              <div className="kf-alert kf-alert-error" role="alert">
-                <AlertCircle size={16} />
-                <span>{inspectError}</span>
-              </div>
+              <StructuredErrorAlert error={inspectError} />
             ) : inspectDoc ? (
               <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
                 <div
@@ -963,14 +1006,10 @@ export default function DocumentsPage() {
             </p>
 
             {deleteError && (
-              <div
-                className="kf-alert kf-alert-error"
+              <StructuredErrorAlert
+                error={deleteError}
                 style={{ marginBottom: 12 }}
-                role="alert"
-              >
-                <AlertCircle size={15} />
-                <span>{deleteError}</span>
-              </div>
+              />
             )}
 
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>

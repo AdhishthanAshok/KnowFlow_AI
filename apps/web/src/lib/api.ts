@@ -10,7 +10,13 @@ export interface RegisterRequest {
 export interface LoginRequest {
   email: string;
   password: string;
-  tenant_slug: string;
+  tenant_slug?: string;
+  tenant_id?: string;
+}
+
+export interface SwitchTenantRequest {
+  tenant_id?: string;
+  tenant_slug?: string;
 }
 
 export interface RefreshRequest {
@@ -25,13 +31,22 @@ export interface TokenResponse {
   role: RoleType;
 }
 
+export interface WorkspaceMembership {
+  tenant_id: string;
+  tenant_slug: string;
+  tenant_name: string;
+  role: RoleType;
+}
+
 export interface AuthMeResponse {
   user_id: string;
   email: string;
   full_name: string;
   tenant_id: string;
   tenant_slug: string;
+  tenant_name: string;
   role: RoleType;
+  memberships: WorkspaceMembership[];
 }
 
 export interface ApiErrorPayload {
@@ -51,9 +66,14 @@ const SESSION_STORAGE_KEY = "knowflow.session.v1";
 const SESSION_COOKIE_NAME = "knowflow_session";
 
 const RAW_API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
+  process.env.NEXT_PUBLIC_API_BASE_URL ??
+  (process.env.NODE_ENV === "production" ? "/" : "http://localhost:8000");
 
-export const API_BASE_URL = RAW_API_BASE_URL.replace(/\/+$/, "");
+const TRIMMED_API_BASE_URL = RAW_API_BASE_URL.trim();
+export const API_BASE_URL =
+  TRIMMED_API_BASE_URL === "" || TRIMMED_API_BASE_URL === "/"
+    ? ""
+    : TRIMMED_API_BASE_URL.replace(/\/+$/, "");
 
 export class ApiError extends Error {
   readonly status: number;
@@ -302,6 +322,13 @@ export const authApi = {
       method: "GET",
     });
   },
+
+  switchTenant(payload: SwitchTenantRequest): Promise<TokenResponse> {
+    return apiRequest<TokenResponse>("/api/v1/auth/switch-tenant", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
 };
 
 export type DocumentStatus = "PENDING" | "PROCESSING" | "COMPLETED" | "FAILED";
@@ -421,6 +448,7 @@ export interface QAQueryRequest {
   question: string;
   top_k?: number;
   document_ids?: string[] | null;
+  thread_id?: string | null;
 }
 
 export interface QACitation {
@@ -453,6 +481,56 @@ export interface QAQueryResponse {
   refusal_reason?: string | null;
   citations: QACitation[];
   telemetry?: QATelemetry | null;
+  thread_id?: string | null;
+}
+
+export interface ChatThreadSummary {
+  id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ChatThreadListResponse {
+  items: ChatThreadSummary[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface ChatMessageResponse {
+  id: string;
+  thread_id: string;
+  role: "user" | "assistant";
+  content: string;
+  grounded?: boolean | null;
+  refusal_reason?: string | null;
+  citations: QACitation[];
+  tokens_used: number;
+  latency_ms: number;
+  estimated_cost_usd: number;
+  created_at: string;
+}
+
+export interface ChatThreadDetailResponse {
+  id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+  messages: ChatMessageResponse[];
+}
+
+export interface ChatThreadCreateRequest {
+  title?: string | null;
+}
+
+export interface ChatThreadRenameRequest {
+  title: string;
+}
+
+export interface ChatThreadListParams {
+  limit?: number;
+  offset?: number;
 }
 
 export const qaApi = {
@@ -461,6 +539,55 @@ export const qaApi = {
       method: "POST",
       body: JSON.stringify(payload),
     });
+  },
+
+  listThreads(params: ChatThreadListParams = {}): Promise<ChatThreadListResponse> {
+    const search = new URLSearchParams();
+    if (params.limit !== undefined) {
+      search.set("limit", String(params.limit));
+    }
+    if (params.offset !== undefined) {
+      search.set("offset", String(params.offset));
+    }
+    const query = search.toString();
+    return apiRequest<ChatThreadListResponse>(
+      `/api/v1/qa/threads${query ? `?${query}` : ""}`,
+      { method: "GET" }
+    );
+  },
+
+  createThread(payload: ChatThreadCreateRequest = {}): Promise<ChatThreadSummary> {
+    return apiRequest<ChatThreadSummary>("/api/v1/qa/threads", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getThread(threadId: string): Promise<ChatThreadDetailResponse> {
+    return apiRequest<ChatThreadDetailResponse>(
+      `/api/v1/qa/threads/${encodeURIComponent(threadId)}`,
+      { method: "GET" }
+    );
+  },
+
+  renameThread(
+    threadId: string,
+    payload: ChatThreadRenameRequest
+  ): Promise<ChatThreadSummary> {
+    return apiRequest<ChatThreadSummary>(
+      `/api/v1/qa/threads/${encodeURIComponent(threadId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  deleteThread(threadId: string): Promise<void> {
+    return apiRequest<void>(
+      `/api/v1/qa/threads/${encodeURIComponent(threadId)}`,
+      { method: "DELETE" }
+    );
   },
 };
 
@@ -612,6 +739,83 @@ export const workflowsApi = {
       {
         method: "POST",
         body: JSON.stringify(payload),
+      }
+    );
+  },
+};
+
+export interface TenantProfileResponse {
+  id: string;
+  name: string;
+  slug: string;
+  current_role: RoleType;
+  created_at: string;
+}
+
+export interface MemberResponse {
+  user_id: string;
+  tenant_id: string;
+  email: string;
+  full_name: string;
+  role: RoleType;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface MemberListResponse {
+  items: MemberResponse[];
+  total: number;
+}
+
+export interface InviteMemberRequest {
+  email: string;
+  full_name?: string;
+  password?: string;
+  role: RoleType;
+}
+
+export interface UpdateMemberRoleRequest {
+  role: RoleType;
+}
+
+export const tenantsApi = {
+  getCurrent(): Promise<TenantProfileResponse> {
+    return apiRequest<TenantProfileResponse>("/api/v1/tenants/current", {
+      method: "GET",
+    });
+  },
+
+  listMembers(): Promise<MemberListResponse> {
+    return apiRequest<MemberListResponse>("/api/v1/tenants/members", {
+      method: "GET",
+    });
+  },
+
+  addMember(payload: InviteMemberRequest): Promise<MemberResponse> {
+    return apiRequest<MemberResponse>("/api/v1/tenants/members", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateMemberRole(
+    userId: string,
+    payload: UpdateMemberRoleRequest
+  ): Promise<MemberResponse> {
+    return apiRequest<MemberResponse>(
+      `/api/v1/tenants/members/${encodeURIComponent(userId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  removeMember(userId: string): Promise<void> {
+    return apiRequest<void>(
+      `/api/v1/tenants/members/${encodeURIComponent(userId)}`,
+      {
+        method: "DELETE",
       }
     );
   },

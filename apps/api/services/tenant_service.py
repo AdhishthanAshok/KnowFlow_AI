@@ -45,7 +45,7 @@ class TenantService:
         )
 
     async def list_members(self, ctx: AuthContext) -> MemberListResponse:
-        """List all members belonging to the authenticated admin's tenant."""
+        """List all members belonging to the authenticated user's active tenant."""
         rows = await self._repo.list_members(ctx.tenant_id)
         items = [
             MemberResponse(

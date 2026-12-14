@@ -192,7 +192,12 @@ npm run build
 npm run start
 ```
 
-Open `http://localhost:3000` in your browser to access `/register`, `/login`, `/documents`, `/qa`, and `/approvals`.
+Open `http://localhost:3000` in your browser to access `/register`, `/login`, `/documents`, `/qa`, `/approvals`, and `/team`.
+
+#### Workspace Onboarding & Team Provisioning Walkthrough
+1. **Create a Workspace:** Register an initial organization admin at `/register` (`POST /api/v1/auth/register`).
+2. **Add Team Members (`/team`):** As an `admin`, open **Team** in the sidebar, click **Add Team Member**, enter the employee's `Full Name`, `Email`, `Temporary Password` (min 8 chars), and `Role` (`member`, `viewer`, or `admin`), and copy the one-time **Share Login Credentials** summary (workspace slug, email, password, role).
+3. **Employee Sign-In (`/login`):** Team members sign in at `/login` using their email and temporary password (`POST /api/v1/auth/login`), and can switch between workspaces in the sidebar if they belong to multiple tenants.
 
 ---
 

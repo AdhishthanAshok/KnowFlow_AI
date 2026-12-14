@@ -452,3 +452,250 @@ async def test_audit_repo_strips_sensitive_keys_and_scopes_by_tenant(
     assert await repo.get_log(tenant_a, created.id) is not None
     assert await repo.get_log(tenant_b, created.id) is None
     assert await repo.list_logs(tenant_b) == []
+
+
+async def test_chat_thread_crud_and_ordering(db_session: AsyncSession) -> None:
+    """Verify creating, listing (updated_at DESC), fetching, renaming, and deleting chat threads."""
+    app = _make_test_app(
+        db_session,
+        embedding_provider=LocalEmbeddingProvider(deterministic_fallback=True),
+        llm_provider=RecordingLLMProvider(),
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        reg = await _register_tenant(client, email="threads@example.com", tenant_name="Threads Org")
+        headers = {"Authorization": f"Bearer {reg['access_token']}"}
+
+        create_1 = await client.post("/api/v1/qa/threads", headers=headers, json={})
+        assert create_1.status_code == 201
+        t1 = create_1.json()
+        assert t1["title"] == "New Chat"
+
+        create_2 = await client.post(
+            "/api/v1/qa/threads",
+            headers=headers,
+            json={"title": "Security Policy"},
+        )
+        assert create_2.status_code == 201
+        t2 = create_2.json()
+        assert t2["title"] == "Security Policy"
+
+        rename_resp = await client.patch(
+            f"/api/v1/qa/threads/{t1['id']}",
+            headers=headers,
+            json={"title": "Onboarding Questions"},
+        )
+        assert rename_resp.status_code == 200
+        assert rename_resp.json()["title"] == "Onboarding Questions"
+
+        list_resp = await client.get("/api/v1/qa/threads", headers=headers)
+        assert list_resp.status_code == 200
+        listed = list_resp.json()
+        assert listed["total"] == 2
+        assert listed["items"][0]["id"] == t1["id"]
+
+        detail_resp = await client.get(f"/api/v1/qa/threads/{t1['id']}", headers=headers)
+        assert detail_resp.status_code == 200
+        assert detail_resp.json()["messages"] == []
+
+        del_resp = await client.delete(f"/api/v1/qa/threads/{t1['id']}", headers=headers)
+        assert del_resp.status_code == 204
+
+        missing_resp = await client.get(f"/api/v1/qa/threads/{t1['id']}", headers=headers)
+        assert missing_resp.status_code == 404
+
+
+async def test_multi_turn_qa_persistence_citations_refusal_and_history(
+    db_session: AsyncSession,
+) -> None:
+    """Verify multi-turn persistence, history window, citation checks, and 0.30 refusal gate."""
+    relevant_vec = _unit_vec({0: 1.0})
+    irrelevant_vec = _unit_vec({1: 1.0})
+
+    class _TurnEmbedder(FixedVectorEmbeddingProvider):
+        async def embed_query(self, text: str) -> EmbeddingResult:
+            vec = irrelevant_vec if "xyzzy" in text else relevant_vec
+            return EmbeddingResult(
+                vectors=[vec],
+                dimension=len(vec),
+                tokens_used=8,
+                latency_ms=2,
+                estimated_cost_usd=0.0,
+                model=self.model_name,
+                provider="stub",
+            )
+
+    embedder = _TurnEmbedder(relevant_vec)
+    llm = RecordingLLMProvider()
+    app = _make_test_app(db_session, embedding_provider=embedder, llm_provider=llm)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        reg = await _register_tenant(client, email="multiturn@example.com", tenant_name="MultiTurn")
+        headers = {"Authorization": f"Bearer {reg['access_token']}"}
+        me = (await client.get("/api/v1/auth/me", headers=headers)).json()
+
+        content = "Customer telemetry logs are retained for 90 days in encrypted cold storage."
+        doc_id, chunk_id = await _seed_document_with_chunk(
+            db_session,
+            tenant_id=uuid.UUID(reg["tenant_id"]),
+            user_id=uuid.UUID(me["user_id"]),
+            title="Data Retention Standard",
+            content=content,
+            embedding=relevant_vec,
+        )
+
+        thread_id = (
+            await client.post("/api/v1/qa/threads", headers=headers, json={})
+        ).json()["id"]
+
+        # Turn 1: grounded answer with valid citation
+        llm._response_text = f"Customer logs are retained for 90 days [{doc_id}:{chunk_id}]."
+        turn1 = await client.post(
+            "/api/v1/qa/query",
+            headers=headers,
+            json={
+                "question": "How long are customer telemetry logs retained?",
+                "top_k": 5,
+                "thread_id": thread_id,
+            },
+        )
+        assert turn1.status_code == 200
+        body1 = turn1.json()
+        assert body1["grounded"] is True
+        assert body1["thread_id"] == thread_id
+        assert len(body1["citations"]) == 1
+
+        # Turn 2: follow-up receives <conversation_history> and strips fabricated citation
+        fake_doc = uuid.uuid4()
+        fake_chunk = uuid.uuid4()
+        llm._response_text = (
+            "They are kept in encrypted cold storage "
+            f"[{doc_id} chunk_id={chunk_id}] [{fake_doc} chunk_id={fake_chunk}]."
+        )
+        turn2 = await client.post(
+            "/api/v1/qa/query",
+            headers=headers,
+            json={
+                "question": "Where are they stored?",
+                "top_k": 5,
+                "thread_id": thread_id,
+            },
+        )
+        assert turn2.status_code == 200
+        body2 = turn2.json()
+        assert body2["grounded"] is True
+        assert str(fake_doc) not in body2["answer"]
+        assert f"[{doc_id}:{chunk_id}]" in body2["answer"]
+        assert "chunk_id=" not in body2["answer"]
+        assert len(body2["citations"]) == 1
+        assert "<conversation_history>" in llm.calls[-1]["prompt"]
+        assert "How long are customer telemetry logs retained?" in llm.calls[-1]["prompt"]
+
+        # Turn 3: unanswerable query triggers 0.30 Evidence Gate and skips LLM
+        llm_calls_before = len(llm.calls)
+        turn3 = await client.post(
+            "/api/v1/qa/query",
+            headers=headers,
+            json={
+                "question": "xyzzy quantum banana orbital trajectory",
+                "top_k": 5,
+                "thread_id": thread_id,
+            },
+        )
+        assert turn3.status_code == 200
+        body3 = turn3.json()
+        assert body3["grounded"] is False
+        assert body3["refusal_reason"] == INSUFFICIENT_CONTEXT_REASON
+        assert body3["citations"] == []
+        assert len(llm.calls) == llm_calls_before
+
+        # Reload thread detail: title auto-derived, all 6 turns persisted in order
+        detail = (await client.get(f"/api/v1/qa/threads/{thread_id}", headers=headers)).json()
+        assert detail["title"] == "How long are customer telemetry logs retained?"
+        msgs = detail["messages"]
+        assert len(msgs) == 6
+        assert [m["role"] for m in msgs] == [
+            "user",
+            "assistant",
+            "user",
+            "assistant",
+            "user",
+            "assistant",
+        ]
+        assert msgs[1]["grounded"] is True
+        assert len(msgs[1]["citations"]) == 1
+        assert msgs[5]["grounded"] is False
+        assert msgs[5]["refusal_reason"] == INSUFFICIENT_CONTEXT_REASON
+        assert msgs[5]["citations"] == []
+
+
+async def test_chat_thread_cross_tenant_and_cross_user_isolation(
+    db_session: AsyncSession,
+) -> None:
+    """Verify another tenant AND another user in the same tenant receive 404 on thread routes."""
+    app = _make_test_app(
+        db_session,
+        embedding_provider=LocalEmbeddingProvider(deterministic_fallback=True),
+        llm_provider=RecordingLLMProvider(),
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        reg_a = await _register_tenant(client, email="chat-a1@example.com", tenant_name="Chat A")
+        reg_b = await _register_tenant(client, email="chat-b1@example.com", tenant_name="Chat B")
+
+        headers_a1 = {"Authorization": f"Bearer {reg_a['access_token']}"}
+        headers_b1 = {"Authorization": f"Bearer {reg_b['access_token']}"}
+
+        # Invite a second user in Tenant A
+        invite_resp = await client.post(
+            "/api/v1/tenants/members",
+            headers=headers_a1,
+            json={
+                "email": "chat-a2@example.com",
+                "password": "MemberPassword123!",
+                "full_name": "Member A2",
+                "role": "member",
+            },
+        )
+        assert invite_resp.status_code == 201
+        login_a2 = await client.post(
+            "/api/v1/auth/login",
+            json={
+                "email": "chat-a2@example.com",
+                "password": "MemberPassword123!",
+                "tenant_slug": "chat-a",
+            },
+        )
+        assert login_a2.status_code == 200
+        headers_a2 = {"Authorization": f"Bearer {login_a2.json()['access_token']}"}
+
+        thread_id = (
+            await client.post(
+                "/api/v1/qa/threads",
+                headers=headers_a1,
+                json={"title": "Private A1 Thread"},
+            )
+        ).json()["id"]
+
+        for foreign_headers in (headers_b1, headers_a2):
+            assert (
+                await client.get("/api/v1/qa/threads", headers=foreign_headers)
+            ).json()["items"] == []
+            assert (
+                await client.get(f"/api/v1/qa/threads/{thread_id}", headers=foreign_headers)
+            ).status_code == 404
+            assert (
+                await client.patch(
+                    f"/api/v1/qa/threads/{thread_id}",
+                    headers=foreign_headers,
+                    json={"title": "Hijacked"},
+                )
+            ).status_code == 404
+            assert (
+                await client.delete(f"/api/v1/qa/threads/{thread_id}", headers=foreign_headers)
+            ).status_code == 404
+            assert (
+                await client.post(
+                    "/api/v1/qa/query",
+                    headers=foreign_headers,
+                    json={"question": "Attempt injection", "thread_id": thread_id},
+                )
+            ).status_code == 404

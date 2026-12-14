@@ -18,6 +18,7 @@ export default function LoginPage() {
   const { login, isAuthenticated, isLoading } = useAuth();
 
   const [tenantSlug, setTenantSlug] = useState("");
+  const [showWorkspaceField, setShowWorkspaceField] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
@@ -32,12 +33,8 @@ export default function LoginPage() {
 
   function validate(): boolean {
     const nextErrors: FieldErrors = {};
-    const cleanSlug = tenantSlug.trim().toLowerCase();
     const cleanEmail = email.trim().toLowerCase();
 
-    if (!cleanSlug) {
-      nextErrors.tenantSlug = "Organization slug is required.";
-    }
     if (!cleanEmail || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(cleanEmail)) {
       nextErrors.email = "Enter a valid work email address.";
     }
@@ -58,16 +55,17 @@ export default function LoginPage() {
 
     setSubmitting(true);
     try {
+      const cleanSlug = tenantSlug.trim().toLowerCase();
       await login({
-        tenant_slug: tenantSlug.trim().toLowerCase(),
         email: email.trim().toLowerCase(),
         password,
+        ...(cleanSlug ? { tenant_slug: cleanSlug } : {}),
       });
       router.replace("/documents");
     } catch (err) {
       if (err instanceof ApiError) {
         const ref = err.requestId ? ` (ref: ${err.requestId})` : "";
-        setFormError(`${err.message}${ref}`);
+        setFormError(`[${err.errorCode}] ${err.message}${ref}`);
       } else {
         setFormError("Unable to sign in. Check your connection and try again.");
       }
@@ -132,28 +130,8 @@ export default function LoginPage() {
           style={{ display: "flex", flexDirection: "column", gap: 16 }}
         >
           <div className="kf-field">
-            <label htmlFor="tenant_slug" className="kf-label">
-              Organization slug
-            </label>
-            <input
-              id="tenant_slug"
-              name="tenant_slug"
-              type="text"
-              autoComplete="organization"
-              placeholder="acme-corp"
-              className="kf-input"
-              value={tenantSlug}
-              onChange={(e) => setTenantSlug(e.target.value)}
-              aria-invalid={Boolean(fieldErrors.tenantSlug)}
-            />
-            {fieldErrors.tenantSlug && (
-              <p className="kf-field-error">{fieldErrors.tenantSlug}</p>
-            )}
-          </div>
-
-          <div className="kf-field">
             <label htmlFor="email" className="kf-label">
-              Work email
+              Email
             </label>
             <input
               id="email"
@@ -191,6 +169,48 @@ export default function LoginPage() {
             )}
           </div>
 
+          <div>
+            <button
+              type="button"
+              className="kf-btn kf-btn-ghost"
+              onClick={() => setShowWorkspaceField((prev) => !prev)}
+              style={{
+                padding: 0,
+                height: "auto",
+                fontSize: 12,
+                color: "var(--text-secondary)",
+                textDecoration: "underline",
+                textUnderlineOffset: 3,
+              }}
+            >
+              {showWorkspaceField
+                ? "Hide workspace slug"
+                : "Sign in to a specific workspace (optional)"}
+            </button>
+
+            {showWorkspaceField && (
+              <div className="kf-field" style={{ marginTop: 10 }}>
+                <label htmlFor="tenant_slug" className="kf-label">
+                  Workspace slug (optional)
+                </label>
+                <input
+                  id="tenant_slug"
+                  name="tenant_slug"
+                  type="text"
+                  autoComplete="organization"
+                  placeholder="acme-corp"
+                  className="kf-input"
+                  value={tenantSlug}
+                  onChange={(e) => setTenantSlug(e.target.value)}
+                  aria-invalid={Boolean(fieldErrors.tenantSlug)}
+                />
+                <p className="kf-muted" style={{ margin: 0, fontSize: 11 }}>
+                  Leave blank to sign in to your default workspace.
+                </p>
+              </div>
+            )}
+          </div>
+
           <button
             type="submit"
             className="kf-btn kf-btn-primary"
@@ -211,7 +231,7 @@ export default function LoginPage() {
             textAlign: "center",
           }}
         >
-          New organization?{" "}
+          New to KnowFlow?{" "}
           <Link
             href="/register"
             style={{
@@ -221,7 +241,7 @@ export default function LoginPage() {
               textUnderlineOffset: 3,
             }}
           >
-            Create a workspace
+            Sign up &amp; create a workspace
           </Link>
         </p>
       </section>

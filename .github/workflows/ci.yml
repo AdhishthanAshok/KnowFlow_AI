@@ -117,6 +117,9 @@ jobs:
       - name: Run ESLint
         run: npm run lint
 
+      - name: Run TypeScript typecheck
+        run: npm run typecheck
+
       - name: Build Next.js production bundle
         env:
           NEXT_PUBLIC_API_BASE_URL: /
@@ -131,11 +134,16 @@ jobs:
       POSTGRES_PASSWORD: ci-compose-validation-only
       POSTGRES_DB: knowflow
       JWT_SECRET_KEY: ci-compose-validation-only-secret
-      DOMAIN_NAME: localhost
+      DOMAIN_NAME: knowflow-ai.duckdns.org
+      CORS_ORIGINS: https://knowflow-ai.duckdns.org
+      NEXT_PUBLIC_API_BASE_URL: /
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Validate shell script syntax
+        run: bash -n infra/scripts/*.sh
 
       - name: Validate docker-compose.prod.yml
         run: docker compose -f docker-compose.prod.yml config -q

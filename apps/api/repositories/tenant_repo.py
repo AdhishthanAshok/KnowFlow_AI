@@ -59,13 +59,15 @@ class TenantRepository:
         return row[0], row[1]
 
     async def count_admins(self, tenant_id: UUID) -> int:
-        """Count the number of admin memberships within tenant_id."""
+        """Count the number of active admin memberships within tenant_id."""
         stmt = (
             select(func.count())
             .select_from(Membership)
+            .join(User, User.id == Membership.user_id)
             .where(
                 Membership.tenant_id == tenant_id,
                 Membership.role == "admin",
+                User.is_active.is_(True),
             )
         )
         result = await self._session.execute(stmt)

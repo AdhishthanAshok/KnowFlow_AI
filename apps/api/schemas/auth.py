@@ -6,7 +6,7 @@ import re
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from apps.api.core.security import RoleType
 
@@ -47,13 +47,14 @@ class RegisterRequest(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    """Payload for tenant-scoped user login."""
+    """Payload for user-centric or tenant-scoped login."""
 
     model_config = ConfigDict(extra="forbid")
 
     email: str
     password: str = Field(min_length=1, max_length=128)
-    tenant_slug: str = Field(min_length=1, max_length=80)
+    tenant_slug: str | None = Field(default=None, min_length=1, max_length=80)
+    tenant_id: UUID | None = None
 
     @field_validator("email")
     @classmethod
@@ -63,12 +64,57 @@ class LoginRequest(BaseModel):
 
     @field_validator("tenant_slug")
     @classmethod
-    def normalize_slug(cls, value: str) -> str:
-        """Normalize tenant slug to lowercase without surrounding whitespace."""
+    def normalize_slug(cls, value: str | None) -> str | None:
+        """Normalize optional tenant slug to lowercase without surrounding whitespace."""
+        if value is None:
+            return None
         cleaned = value.strip().lower()
         if not cleaned:
             raise ValueError("tenant_slug must not be blank.")
         return cleaned
+
+    @model_validator(mode="after")
+    def validate_tenant_selector(self) -> LoginRequest:
+        """Reject ambiguous requests specifying both tenant_slug and tenant_id."""
+        if self.tenant_slug is not None and self.tenant_id is not None:
+            raise ValueError("Provide either tenant_slug or tenant_id, not both.")
+        return self
+
+
+class SwitchTenantRequest(BaseModel):
+    """Payload for switching active workspace membership."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tenant_id: UUID | None = None
+    tenant_slug: str | None = Field(default=None, min_length=1, max_length=80)
+
+    @field_validator("tenant_slug")
+    @classmethod
+    def normalize_slug(cls, value: str | None) -> str | None:
+        """Normalize optional tenant slug to lowercase without surrounding whitespace."""
+        if value is None:
+            return None
+        cleaned = value.strip().lower()
+        if not cleaned:
+            raise ValueError("tenant_slug must not be blank.")
+        return cleaned
+
+    @model_validator(mode="after")
+    def validate_target_tenant(self) -> SwitchTenantRequest:
+        """Require exactly one of tenant_id or tenant_slug."""
+        if (self.tenant_id is None) == (self.tenant_slug is None):
+            raise ValueError("Provide exactly one of tenant_id or tenant_slug.")
+        return self
+
+
+class WorkspaceMembership(BaseModel):
+    """Summary of an active workspace membership for the authenticated user."""
+
+    tenant_id: UUID
+    tenant_slug: str
+    tenant_name: str
+    role: RoleType
 
 
 class RefreshRequest(BaseModel):
@@ -90,11 +136,13 @@ class TokenResponse(BaseModel):
 
 
 class AuthMeResponse(BaseModel):
-    """Authenticated user and active tenant membership profile."""
+    """Authenticated user, active tenant membership profile, and all memberships."""
 
     user_id: UUID
     email: str
     full_name: str
     tenant_id: UUID
     tenant_slug: str
+    tenant_name: str
     role: RoleType
+    memberships: list[WorkspaceMembership] = Field(default_factory=list)

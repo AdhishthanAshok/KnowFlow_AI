@@ -73,6 +73,17 @@ class AuthRepository:
             return None
         return row[0], row[1], row[2]
 
+    async def list_user_memberships(self, user_id: UUID) -> list[tuple[Tenant, Membership]]:
+        """List all (Tenant, Membership) pairs for a user in deterministic primary order."""
+        stmt = (
+            select(Tenant, Membership)
+            .join(Membership, Membership.tenant_id == Tenant.id)
+            .where(Membership.user_id == user_id)
+            .order_by(Membership.created_at.asc(), Tenant.slug.asc())
+        )
+        result = await self._session.execute(stmt)
+        return [(row[0], row[1]) for row in result.all()]
+
     async def create_tenant(self, *, name: str, slug: str) -> Tenant:
         """Insert and flush a new Tenant record."""
         tenant = Tenant(name=name, slug=slug)

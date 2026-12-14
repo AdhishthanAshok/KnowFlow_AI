@@ -49,10 +49,10 @@ async def get_current_tenant(
     status_code=status.HTTP_200_OK,
 )
 async def list_members(
-    ctx: Annotated[AuthContext, Depends(require_role("admin"))],
+    ctx: Annotated[AuthContext, Depends(require_role("admin", "member", "viewer"))],
     tenant_service: Annotated[TenantService, Depends(get_tenant_service)],
 ) -> MemberListResponse:
-    """List all members of the authenticated admin's tenant."""
+    """List all members of the authenticated user's active tenant."""
     return await tenant_service.list_members(ctx)
 
 

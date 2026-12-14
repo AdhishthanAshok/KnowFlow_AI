@@ -151,6 +151,14 @@ export default function ApprovalsPage() {
           message: err.message,
           requestId: err.requestId,
         });
+      } else {
+        setActionFeedback({
+          type: "error",
+          errorCode: "UNKNOWN_ERROR",
+          message:
+            err instanceof Error ? err.message : "Failed to load workflow run details.",
+          requestId: null,
+        });
       }
     } finally {
       setIsLoadingDetail(false);

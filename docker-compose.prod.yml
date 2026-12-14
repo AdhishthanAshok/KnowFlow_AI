@@ -56,7 +56,7 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       API_HOST: 0.0.0.0
       API_PORT: 8000
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost}
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://${DOMAIN_NAME:-localhost},http://localhost}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY}
       JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
       JWT_ACCESS_TOKEN_EXPIRE_MINUTES: ${JWT_ACCESS_TOKEN_EXPIRE_MINUTES:-15}
@@ -75,7 +75,9 @@ services:
       LOCAL_STORAGE_PATH: /app/storage
       S3_BUCKET_NAME: ${S3_BUCKET_NAME:-}
       S3_KEY_PREFIX: ${S3_KEY_PREFIX:-}
-      S3_REGION: ${S3_REGION:-us-east-1}
+      AWS_REGION: ${AWS_REGION:-ap-south-1}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-ap-south-1}
+      S3_REGION: ${S3_REGION:-ap-south-1}
       S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:-}
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
@@ -138,7 +140,9 @@ services:
       LOCAL_STORAGE_PATH: /app/storage
       S3_BUCKET_NAME: ${S3_BUCKET_NAME:-}
       S3_KEY_PREFIX: ${S3_KEY_PREFIX:-}
-      S3_REGION: ${S3_REGION:-us-east-1}
+      AWS_REGION: ${AWS_REGION:-ap-south-1}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-ap-south-1}
+      S3_REGION: ${S3_REGION:-ap-south-1}
       S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:-}
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
