@@ -508,21 +508,34 @@ class GeminiEmbeddingProvider:
         return await self.embed_texts([text])
 
 
-def get_embedding_provider(settings: Settings | None = None) -> EmbeddingProvider:
-    """Instantiate the configured EmbeddingProvider from application settings."""
+def get_embedding_provider(
+    settings: Settings | None = None,
+    *,
+    prefer_gemini: bool = True,
+) -> EmbeddingProvider:
+    """Instantiate the configured EmbeddingProvider from application settings.
+
+    When ``EMBEDDING_PROVIDER == 'local'`` and a non-empty ``GEMINI_API_KEY`` is
+    configured, routes to ``GeminiEmbeddingProvider`` (using ``EMBEDDING_DIMENSION``
+    so vectors match ``document_chunks``) unless ``prefer_gemini=False`` is passed
+    for offline unit tests.
+    """
     cfg = settings or get_settings()
+    gemini_key = cfg.GEMINI_API_KEY.get_secret_value().strip()
+    if cfg.EMBEDDING_PROVIDER == "gemini" or (
+        prefer_gemini and cfg.EMBEDDING_PROVIDER == "local" and bool(gemini_key)
+    ):
+        return GeminiEmbeddingProvider(
+            api_key=gemini_key,
+            model=cfg.GEMINI_EMBEDDING_MODEL,
+            dimension=cfg.EMBEDDING_DIMENSION,
+            timeout_seconds=float(cfg.LLM_REQUEST_TIMEOUT_SECONDS),
+        )
     if cfg.EMBEDDING_PROVIDER == "local":
         return LocalEmbeddingProvider(
             model_name=cfg.LOCAL_EMBEDDING_MODEL,
             dimension=cfg.EMBEDDING_DIMENSION,
             deterministic_fallback=(cfg.APP_ENV != "production"),
-        )
-    if cfg.EMBEDDING_PROVIDER == "gemini":
-        return GeminiEmbeddingProvider(
-            api_key=cfg.GEMINI_API_KEY.get_secret_value(),
-            model=cfg.GEMINI_EMBEDDING_MODEL,
-            dimension=cfg.EMBEDDING_DIMENSION,
-            timeout_seconds=float(cfg.LLM_REQUEST_TIMEOUT_SECONDS),
         )
     raise EmbeddingValidationError(
         f"Unsupported EMBEDDING_PROVIDER configuration: {cfg.EMBEDDING_PROVIDER}"

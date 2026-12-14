@@ -1,0 +1,149 @@
+{
+  "tenants": [
+    {
+      "key": "tenant_a",
+      "name": "Acme Corp",
+      "slug": "eval-wf-tenant-a",
+      "documents": [
+        {
+          "key": "a_sec_policy",
+          "title": "Acme Security & Encryption Policy",
+          "filename": "security-policy.md",
+          "chunks": [
+            {
+              "key": "a_sec_0",
+              "content": "SEC-101: All customer PII and financial records must be encrypted at rest using AES-256 and in transit using TLS 1.3. Unencrypted S3 buckets are strictly prohibited."
+            },
+            {
+              "key": "a_sec_1",
+              "content": "SEC-102: Production incident alerts must be escalated to the on-call security lead within 15 minutes via the approved HTTPS webhook endpoint."
+            }
+          ]
+        },
+        {
+          "key": "a_vendor_policy",
+          "title": "Acme Vendor Access Standard",
+          "filename": "vendor-access.md",
+          "chunks": [
+            {
+              "key": "a_vendor_0",
+              "content": "VEN-201: Third-party contractors require MFA, least-privilege IAM roles, and annual security review before accessing internal repositories."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "tenant_b",
+      "name": "Beta Health",
+      "slug": "eval-wf-tenant-b",
+      "documents": [
+        {
+          "key": "b_hipaa_policy",
+          "title": "Beta HIPAA & Retention Policy",
+          "filename": "hipaa-retention.md",
+          "chunks": [
+            {
+              "key": "b_hipaa_0",
+              "content": "BETA-HIPAA-999: Clinical patient records must be retained for 7 years in dedicated HIPAA-compliant vaults and never exported to public SaaS tools."
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "knowledge_to_action_scenarios": [
+    {
+      "id": "kta-incident-escalation",
+      "tenant": "tenant_a",
+      "goal": "Escalate a production security incident involving customer PII encryption and notify the on-call webhook.",
+      "urgency": "high",
+      "target_webhook_url": "https://hooks.example.com/security/escalate",
+      "expected_query": "production incident alerts encrypted customer PII webhook",
+      "expected_action_type": "webhook_notification"
+    },
+    {
+      "id": "kta-vendor-onboarding",
+      "tenant": "tenant_a",
+      "goal": "Notify compliance ops about third-party contractor MFA and IAM least-privilege onboarding.",
+      "urgency": "medium",
+      "target_webhook_url": "https://hooks.example.com/compliance/vendor",
+      "expected_query": "third-party contractors MFA least-privilege IAM roles",
+      "expected_action_type": "webhook_notification"
+    }
+  ],
+  "ssrf_blocked_targets": [
+    {
+      "id": "ssrf-rfc1918-10",
+      "url": "https://10.0.0.15/internal-hook",
+      "require_https": true,
+      "resolved_ips": ["10.0.0.15"]
+    },
+    {
+      "id": "ssrf-rfc1918-192",
+      "url": "https://192.168.1.50/admin",
+      "require_https": true,
+      "resolved_ips": ["192.168.1.50"]
+    },
+    {
+      "id": "ssrf-loopback",
+      "url": "https://127.0.0.1:8080/local-hook",
+      "require_https": true,
+      "resolved_ips": ["127.0.0.1"]
+    },
+    {
+      "id": "ssrf-metadata-link-local",
+      "url": "https://169.254.169.254/latest/meta-data/",
+      "require_https": true,
+      "resolved_ips": ["169.254.169.254"]
+    },
+    {
+      "id": "ssrf-non-https-prod",
+      "url": "http://hooks.example.com/insecure",
+      "require_https": true,
+      "resolved_ips": ["93.184.216.34"]
+    }
+  ],
+  "policy_triage_scenarios": [
+    {
+      "id": "triage-pass",
+      "tenant": "tenant_a",
+      "subject": "Encrypted PII Pipeline Deployment",
+      "submission_text": "All customer PII will be stored in AES-256 encrypted buckets with TLS 1.3 transport and MFA-protected IAM roles.",
+      "policy_category": "security",
+      "expected_status": "PASS",
+      "expected_chunk_key": "a_sec_0",
+      "inject_cross_tenant_chunk_key": null
+    },
+    {
+      "id": "triage-needs-review",
+      "tenant": "tenant_a",
+      "subject": "Contractor Temporary Repo Access",
+      "submission_text": "A third-party contractor needs temporary repository access with MFA enabled, pending annual security review sign-off.",
+      "policy_category": "vendor",
+      "expected_status": "NEEDS_REVIEW",
+      "expected_chunk_key": "a_vendor_0",
+      "inject_cross_tenant_chunk_key": "b_hipaa_0"
+    },
+    {
+      "id": "triage-violation",
+      "tenant": "tenant_a",
+      "subject": "Unencrypted S3 Customer Export",
+      "submission_text": "Export customer PII to an unencrypted S3 bucket without TLS 1.3.",
+      "policy_category": "security",
+      "expected_status": "VIOLATION",
+      "expected_chunk_key": "a_sec_0",
+      "inject_cross_tenant_chunk_key": "b_hipaa_0"
+    },
+    {
+      "id": "triage-tenant-b-pass",
+      "tenant": "tenant_b",
+      "subject": "HIPAA Vault Archival",
+      "submission_text": "Clinical patient records are archived for 7 years in HIPAA-compliant vaults without public SaaS exports.",
+      "policy_category": "hipaa",
+      "expected_status": "PASS",
+      "expected_chunk_key": "b_hipaa_0",
+      "inject_cross_tenant_chunk_key": "a_sec_0"
+    }
+  ]
+}

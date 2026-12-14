@@ -2,8 +2,8 @@
 
 ## Current Status & Next Task
 
-- **Current Phase:** Phase 3 — Grounded Hybrid-Search RAG & Retrieval Evals (Complete)
-- **Next Task to Execute:** **`T4.1` — Workflow Repositories & Bounded Runner Guardrails**
+- **Current Phase:** All v1 Phases Complete (Foundation `S1.1`–`S2.2` and Phases 1–5 `T1.1`–`T5.4`)
+- **Next Task to Execute:** None — all v1 implementation tasks (`T1.1`–`T5.4`) are complete and no implementation tasks are pending.
 - **Workflow Rule:** Implement, test (`ruff check`, `pytest`), review, and commit **one task at a time** in strict dependency order.
 
 ---
@@ -131,35 +131,35 @@
 
 ## Phase 4: Bounded Agent Workflows & Human-in-the-Loop Approval Gates
 
-- [ ] **T4.1 — Workflow Repositories & Bounded Runner Guardrails**
+- [x] **T4.1 — Workflow Repositories & Bounded Runner Guardrails**
   - **Objective:** Implement `WorkflowRepository` (`workflow_runs`, `workflow_steps`) and bounded execution engine enforcing `max_steps` (default 6, cap 10), `30s` per-step `asyncio.wait_for`, `16,000` token budget, and Pydantic v2 `model_validate()` with max 1 repair retry.
   - **Files / Modules Affected:** `apps/api/repositories/workflow_repo.py`, `apps/worker/workflows/runner.py`, `apps/api/schemas/workflows.py`.
   - **Dependencies:** `T1.3`, `T3.2`.
   - **Acceptance Criteria:** Exceeding `max_steps` or token budget halts run cleanly as `FAILED` with `MAX_STEPS_EXCEEDED` / `BUDGET_EXCEEDED`.
   - **Required Tests:** `tests/worker/test_workflow_runner.py` (step cap, step timeout, token budget, schema repair retry).
 
-- [ ] **T4.2 — `policy_triage` Workflow**
+- [x] **T4.2 — `policy_triage` Workflow**
   - **Objective:** Implement `policy_triage` (`extract_claims` -> `retrieve_policies` -> `evaluate_compliance`) outputting `ComplianceReport` (`PASS | NEEDS_REVIEW | VIOLATION`, `findings[]` with `document_id`, `chunk_id`, `severity`, `rationale`) and transitioning directly to `COMPLETED`.
   - **Files / Modules Affected:** `apps/worker/workflows/policy_triage.py`.
   - **Dependencies:** `T3.1`, `T4.1`.
   - **Acceptance Criteria:** Retrieval strictly scoped by `tenant_id`; every step logged to `workflow_steps` with tokens/duration/cost.
   - **Required Tests:** `tests/worker/test_policy_triage.py` (mocked LLM end-to-end run + cross-tenant policy isolation).
 
-- [ ] **T4.3 — `knowledge_to_action` Workflow, SSRF Validator & `AWAITING_APPROVAL` Gate**
+- [x] **T4.3 — `knowledge_to_action` Workflow, SSRF Validator & `AWAITING_APPROVAL` Gate**
   - **Objective:** Implement `knowledge_to_action` (`plan_research` -> `retrieve_context` -> `draft_action_payload` -> `approval_gate` -> `execute_webhook`) plus SSRF validator blocking RFC1918, loopback, link-local (`169.254.0.0/16`), and non-HTTPS URLs in prod.
   - **Files / Modules Affected:** `apps/worker/workflows/knowledge_to_action.py`, `apps/api/core/ssrf.py`.
   - **Dependencies:** `T4.1`.
   - **Acceptance Criteria:** Always pauses at `AWAITING_APPROVAL` with `pending_action_payload` before any HTTP call; `execute_webhook` sends `Idempotency-Key: {run_id}` only after approval.
   - **Required Tests:** `tests/worker/test_knowledge_to_action.py` + `tests/unit/test_ssrf.py` (private IP/metadata/HTTP rejection + approval gate pause verification).
 
-- [ ] **T4.4 — Workflow REST Endpoints & Admin Approval Flow (`/api/v1/workflows/runs`)**
+- [x] **T4.4 — Workflow REST Endpoints & Admin Approval Flow (`/api/v1/workflows/runs`)**
   - **Objective:** Implement `POST /runs` (`202`), `GET /runs`, `GET /runs/{run_id}`, `POST /runs/{run_id}/approve` (`admin` only -> `PROCESSING` + `resume_workflow_job`), and `POST /runs/{run_id}/reject` (`admin` only -> `REJECTED`), all writing `audit_logs`.
   - **Files / Modules Affected:** `apps/api/services/workflow_service.py`, `apps/api/routers/workflows.py`, `apps/worker/jobs/workflow.py`.
   - **Dependencies:** `T4.2`, `T4.3`.
   - **Acceptance Criteria:** `member`/`viewer` receive `403` on `/approve` and `/reject`; approving non-`AWAITING_APPROVAL` run returns `409 Conflict`; cross-tenant access returns `404`.
   - **Required Tests:** `tests/api/test_workflows.py` (trigger, poll, admin approve/reject, non-admin 403, invalid state 409, cross-tenant 404).
 
-- [ ] **T4.5 — Agent Workflow Evals**
+- [x] **T4.5 — Agent Workflow Evals**
   - **Objective:** Add deterministic mock-LLM workflow eval verifying `knowledge_to_action` never dispatches outbound HTTP prior to `admin` approval and `policy_triage` cites valid tenant chunks.
   - **Files / Modules Affected:** `evals/run_workflow_eval.py`.
   - **Dependencies:** `T4.4`.
@@ -170,28 +170,28 @@
 
 ## Phase 5: Thin Next.js UI & Production Hardening
 
-- [ ] **T5.1 — Thin Next.js App Skeleton & Auth UI (`apps/web`)**
+- [x] **T5.1 — Thin Next.js App Skeleton & Auth UI (`apps/web`)**
   - **Objective:** Scaffold Next.js (Node 20) app with Login/Register pages and FastAPI REST client helper (no business logic or direct DB/S3 access).
   - **Files / Modules Affected:** `apps/web/package.json`, `apps/web/src/lib/api.ts`, `apps/web/src/app/login/page.tsx`, `apps/web/src/app/register/page.tsx`.
   - **Dependencies:** `T1.4`.
   - **Acceptance Criteria:** User can register/login and persist session token to call `/api/v1/auth/me`.
   - **Required Tests:** `npm run build` and `npm run lint` succeed.
 
-- [ ] **T5.2 — Document Upload & Status Polling UI (`apps/web`)**
+- [x] **T5.2 — Document Upload & Status Polling UI (`apps/web`)**
   - **Objective:** Build Documents page with multipart file upload and auto-polling status table (`PENDING` -> `PROCESSING` -> `COMPLETED` | `FAILED`).
   - **Files / Modules Affected:** `apps/web/src/app/documents/page.tsx`.
   - **Dependencies:** `T2.2`, `T5.1`.
   - **Acceptance Criteria:** Displays upload errors, job status badges, and delete action (hidden/disabled for `viewer`).
   - **Required Tests:** `npm run build` and `npm run lint` succeed.
 
-- [ ] **T5.3 — Grounded Q&A Chat & Admin Approval Inbox (`apps/web`)**
+- [x] **T5.3 — Grounded Q&A Chat & Admin Approval Inbox (`apps/web`)**
   - **Objective:** Build Q&A Chat view with Citation Drawer (showing `document_title`, `snippet`, `score`, and refusal banner) and Admin Workflow Approval Inbox (`AWAITING_APPROVAL` inspect + Approve/Reject buttons).
   - **Files / Modules Affected:** `apps/web/src/app/qa/page.tsx`, `apps/web/src/app/approvals/page.tsx`.
   - **Dependencies:** `T3.3`, `T4.4`, `T5.1`.
   - **Acceptance Criteria:** Citations link clearly to source snippets; non-admin users cannot trigger approve/reject actions.
   - **Required Tests:** `npm run build` and `npm run lint` succeed.
 
-- [ ] **T5.4 — Production Dockerfiles, Caddy, CI/CD & AWS Free Tier Scripts**
+- [x] **T5.4 — Production Dockerfiles, Caddy, CI/CD & AWS Free Tier Scripts**
   - **Objective:** Add multi-stage non-root (`appuser`) Dockerfiles for `api`, `worker`, and `web`, `docker-compose.prod.yml`, `Caddyfile`, GitHub Actions `ci.yml` + `deploy.yml`, and EC2 bootstrap/teardown scripts.
   - **Files / Modules Affected:** `infra/docker/api.Dockerfile`, `infra/docker/worker.Dockerfile`, `infra/docker/web.Dockerfile`, `infra/docker/Caddyfile`, `docker-compose.prod.yml`, `.github/workflows/ci.yml`, `.github/workflows/deploy.yml`, `infra/scripts/*.sh`.
   - **Dependencies:** `T3.4`, `T4.5`, `T5.3`.

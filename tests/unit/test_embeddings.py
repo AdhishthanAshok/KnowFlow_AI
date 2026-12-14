@@ -297,13 +297,25 @@ async def test_gemini_embedding_provider_does_not_retry_client_400_and_checks_di
 def test_get_embedding_provider_factory(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("EMBEDDING_PROVIDER", "local")
     monkeypatch.setenv("EMBEDDING_DIMENSION", "384")
+    monkeypatch.setenv("GEMINI_API_KEY", "")
     local_settings = Settings()
     local_provider = get_embedding_provider(local_settings)
     assert isinstance(local_provider, LocalEmbeddingProvider)
     assert local_provider.dimension == 384
 
-    monkeypatch.setenv("EMBEDDING_PROVIDER", "gemini")
+    # When GEMINI_API_KEY is set in local mode, prefer GeminiEmbeddingProvider with matching 384 dim
     monkeypatch.setenv("GEMINI_API_KEY", "unit-test-key")
+    local_with_key_settings = Settings()
+    routed_provider = get_embedding_provider(local_with_key_settings)
+    assert isinstance(routed_provider, GeminiEmbeddingProvider)
+    assert routed_provider.dimension == 384
+
+    # Offline override keeps LocalEmbeddingProvider even when GEMINI_API_KEY is present
+    forced_local_provider = get_embedding_provider(local_with_key_settings, prefer_gemini=False)
+    assert isinstance(forced_local_provider, LocalEmbeddingProvider)
+    assert forced_local_provider.dimension == 384
+
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "gemini")
     gemini_settings = Settings()
     gemini_provider = get_embedding_provider(gemini_settings)
     assert isinstance(gemini_provider, GeminiEmbeddingProvider)

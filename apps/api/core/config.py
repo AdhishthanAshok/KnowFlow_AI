@@ -90,6 +90,11 @@ class Settings(BaseSettings):
         return self
 
     @property
+    def has_gemini_api_key(self) -> bool:
+        """Return True when a non-empty GEMINI_API_KEY is configured."""
+        return bool(self.GEMINI_API_KEY.get_secret_value().strip())
+
+    @property
     def cors_origins_list(self) -> list[str]:
         """Parse comma-separated CORS_ORIGINS into a clean list."""
         return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]

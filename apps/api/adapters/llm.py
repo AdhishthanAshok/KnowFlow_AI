@@ -6,11 +6,14 @@ import asyncio
 import hashlib
 import json
 import time
+import types
 from collections.abc import Awaitable, Callable, Sequence
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, Union, get_args, get_origin, runtime_checkable
+from uuid import UUID
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic_core import PydanticUndefined
 
 from apps.api.core.config import Settings, get_settings
 from apps.api.core.exceptions import (
@@ -131,6 +134,69 @@ def _parse_and_validate_json(
     return parsed
 
 
+def _default_value_for_annotation(
+    annotation: Any,
+    *,
+    metadata: Sequence[Any] = (),
+) -> Any:
+    """Synthesize a minimal schema-compatible value for MockLLMProvider JSON fallback."""
+    origin = get_origin(annotation)
+    args = get_args(annotation)
+
+    if origin in (types.UnionType, Union):
+        non_none = [arg for arg in args if arg is not type(None)]
+        if non_none:
+            return _default_value_for_annotation(non_none[0], metadata=metadata)
+        return None
+
+    if origin is Literal and args:
+        return args[0]
+
+    if origin in (list, Sequence):
+        min_len = 0
+        for item in metadata:
+            item_min = getattr(item, "min_length", None)
+            if isinstance(item_min, int) and item_min > min_len:
+                min_len = item_min
+        if min_len == 0:
+            return []
+        inner = args[0] if args else str
+        return [_default_value_for_annotation(inner) for _ in range(min_len)]
+
+    if origin is dict:
+        return {}
+
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return _build_default_mock_json(annotation)
+
+    if annotation is bool:
+        return False
+    if annotation is int:
+        return 1
+    if annotation is float:
+        return 1.0
+    if annotation is UUID:
+        return "00000000-0000-0000-0000-000000000000"
+    return "mock-value"
+
+
+def _build_default_mock_json(schema: type[BaseModel]) -> dict[str, Any]:
+    """Build a minimal dict that satisfies a Pydantic v2 BaseModel schema."""
+    payload: dict[str, Any] = {}
+    for field_name, field_info in schema.model_fields.items():
+        if field_info.default is not PydanticUndefined:
+            payload[field_name] = field_info.default
+            continue
+        if field_info.default_factory is not None:
+            payload[field_name] = field_info.default_factory()  # type: ignore[call-arg]
+            continue
+        payload[field_name] = _default_value_for_annotation(
+            field_info.annotation,
+            metadata=field_info.metadata,
+        )
+    return payload
+
+
 class MockLLMProvider:
     """Deterministic $0 LLM provider for offline unit tests and CI evals."""
 
@@ -162,7 +228,14 @@ class MockLLMProvider:
         """Return provider identifier."""
         return "mock"
 
-    def _next_text(self, prompt: str, system_prompt: str | None, *, is_json: bool) -> str:
+    def _next_text(
+        self,
+        prompt: str,
+        system_prompt: str | None,
+        *,
+        is_json: bool,
+        response_schema: type[BaseModel] | dict[str, Any] | None = None,
+    ) -> str:
         if self._response_fn is not None:
             return self._response_fn(prompt, system_prompt)
         if self._responses is not None and len(self._responses) > 0:
@@ -176,6 +249,8 @@ class MockLLMProvider:
 
         digest = hashlib.sha256(f"{system_prompt or ''}|{prompt}".encode()).hexdigest()[:12]
         if is_json:
+            if isinstance(response_schema, type) and issubclass(response_schema, BaseModel):
+                return json.dumps(_build_default_mock_json(response_schema))
             return json.dumps({"status": "ok", "mock_digest": digest})
         return f"mock-response:{digest}"
 
@@ -230,7 +305,12 @@ class MockLLMProvider:
         """Return deterministic structured JSON completion validated against response_schema."""
         _validate_prompt(prompt, temperature, max_output_tokens)
         started = time.perf_counter()
-        raw_text = self._next_text(prompt, system_prompt, is_json=True)
+        raw_text = self._next_text(
+            prompt,
+            system_prompt,
+            is_json=True,
+            response_schema=response_schema,
+        )
         parsed = _parse_and_validate_json(raw_text, response_schema)
         input_tokens = _estimate_tokens(f"{system_prompt or ''}\n{prompt}".strip())
         output_tokens = _estimate_tokens(raw_text)
@@ -594,15 +674,27 @@ class GeminiLLMProvider:
         )
 
 
-def get_llm_provider(settings: Settings | None = None) -> LLMProvider:
-    """Instantiate the configured LLMProvider from application settings."""
+def get_llm_provider(
+    settings: Settings | None = None,
+    *,
+    prefer_gemini: bool = True,
+) -> LLMProvider:
+    """Instantiate the configured LLMProvider from application settings.
+
+    When ``LLM_PROVIDER == 'mock'`` and a non-empty ``GEMINI_API_KEY`` is
+    configured, routes to ``GeminiLLMProvider`` unless ``prefer_gemini=False``
+    is passed for offline unit tests.
+    """
     cfg = settings or get_settings()
-    if cfg.LLM_PROVIDER == "mock":
-        return MockLLMProvider(model_name="mock-llm")
-    if cfg.LLM_PROVIDER == "gemini":
+    gemini_key = cfg.GEMINI_API_KEY.get_secret_value().strip()
+    if cfg.LLM_PROVIDER == "gemini" or (
+        prefer_gemini and cfg.LLM_PROVIDER == "mock" and bool(gemini_key)
+    ):
         return GeminiLLMProvider(
-            api_key=cfg.GEMINI_API_KEY.get_secret_value(),
+            api_key=gemini_key,
             model=cfg.GEMINI_MODEL,
             timeout_seconds=float(cfg.LLM_REQUEST_TIMEOUT_SECONDS),
         )
+    if cfg.LLM_PROVIDER == "mock":
+        return MockLLMProvider(model_name="mock-llm")
     raise LLMValidationError(f"Unsupported LLM_PROVIDER configuration: {cfg.LLM_PROVIDER}")

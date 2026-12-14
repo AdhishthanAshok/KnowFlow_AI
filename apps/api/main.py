@@ -22,6 +22,7 @@ from apps.api.routers.documents import router as documents_router
 from apps.api.routers.health import router as health_router
 from apps.api.routers.qa import router as qa_router
 from apps.api.routers.tenants import router as tenants_router
+from apps.api.routers.workflows import router as workflows_router
 
 logger = get_logger(__name__)
 
@@ -84,6 +85,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(documents_router)
     application.include_router(qa_router)
     application.include_router(tenants_router)
+    application.include_router(workflows_router)
     return application
 
 

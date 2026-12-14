@@ -63,6 +63,24 @@ async def test_mock_llm_provider_structured_json_and_validation() -> None:
     with pytest.raises(LLMStructuredOutputError):
         await bad_provider.generate_json(prompt="Evaluate policy", response_schema=_SampleReport)
 
+    # Default MockLLMProvider without canned responses synthesizes schema-compatible JSON
+    from apps.api.schemas.workflows import ClaimsList, ComplianceReport
+
+    default_provider = MockLLMProvider()
+    claims_res = await default_provider.generate_json(
+        prompt="Extract claims",
+        response_schema=ClaimsList,
+    )
+    assert claims_res.parsed_json is not None
+    assert ClaimsList.model_validate(claims_res.parsed_json).claims
+
+    report_res = await default_provider.generate_json(
+        prompt="Evaluate compliance",
+        response_schema=ComplianceReport,
+    )
+    assert report_res.parsed_json is not None
+    assert ComplianceReport.model_validate(report_res.parsed_json).status == "PASS"
+
 
 @pytest.mark.parametrize("bad_prompt", ["", "   ", "\t\n"])
 async def test_llm_providers_reject_blank_prompts(bad_prompt: str) -> None:
@@ -243,9 +261,23 @@ async def test_gemini_llm_provider_fails_after_max_429_retries() -> None:
 
 
 def test_get_llm_provider_factory() -> None:
-    mock_settings = Settings(LLM_PROVIDER="mock")
+    mock_settings = Settings(LLM_PROVIDER="mock", GEMINI_API_KEY=SecretStr(""))
     mock_provider = get_llm_provider(mock_settings)
     assert isinstance(mock_provider, MockLLMProvider)
+
+    # When GEMINI_API_KEY is set in mock mode, prefer GeminiLLMProvider
+    mock_with_key_settings = Settings(
+        LLM_PROVIDER="mock",
+        GEMINI_API_KEY=SecretStr("fake-gemini-key"),
+        GEMINI_MODEL="gemini-2.5-flash",
+    )
+    routed_provider = get_llm_provider(mock_with_key_settings)
+    assert isinstance(routed_provider, GeminiLLMProvider)
+    assert routed_provider.model_name == "gemini-2.5-flash"
+
+    # Offline override keeps MockLLMProvider even when GEMINI_API_KEY is present
+    forced_mock_provider = get_llm_provider(mock_with_key_settings, prefer_gemini=False)
+    assert isinstance(forced_mock_provider, MockLLMProvider)
 
     gemini_settings = Settings(
         LLM_PROVIDER="gemini",

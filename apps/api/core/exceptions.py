@@ -204,6 +204,14 @@ class LLMStructuredOutputError(LLMError):
     message = "LLM returned invalid structured output."
 
 
+class SSRFValidationError(BadRequestError):
+    """Raised when an outbound webhook URL fails SSRF safety validation."""
+
+    error_code = "SSRF_VALIDATION_ERROR"
+    status_code = status.HTTP_400_BAD_REQUEST
+    message = "Target URL failed SSRF safety validation."
+
+
 def _resolve_request_id(request: Request) -> str | None:
     state_request_id: str | None = getattr(request.state, "request_id", None)
     if state_request_id:

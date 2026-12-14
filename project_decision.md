@@ -70,8 +70,8 @@
 - **Context:** `knowledge_to_action` dispatches outbound HTTP webhooks to user-supplied URLs, creating Server-Side Request Forgery (SSRF) and runaway-agent risks.
 - **Options Considered:** Allowing arbitrary URLs or unbounded ReAct loops vs. strict schema/budget/network guardrails.
 - **Chosen Approach:**
-  - **SSRF Protection:** Validate URLs and resolved DNS IPs before dispatch, blocking RFC1918 private ranges, loopback (`127.0.0.0/8`), link-local/cloud metadata (`169.254.0.0/16`), and non-HTTPS URLs in production.
-  - **Bounded Execution:** Hard-cap `max_steps <= 10` (default `6`), `30s` per-step `asyncio.wait_for` timeout, `180s` job timeout, `16,000` token run budget, and Pydantic v2 `model_validate()` on all tool I/O (max 1 repair retry).
+  - **SSRF Protection:** Validate URLs and resolved DNS IPs (`apps/api/core/ssrf.py`) before dispatch, blocking RFC1918 private ranges, loopback (`127.0.0.0/8`), link-local/cloud metadata (`169.254.0.0/16`), and non-HTTPS URLs in production.
+  - **Bounded Execution:** Hard-cap `max_steps <= 10` (default `6`), `30s` per-step `asyncio.wait_for` timeout, `120s` default ARQ job timeout (`ARQ_JOB_TIMEOUT_SECONDS`), `16,000` token run budget, and Pydantic v2 `model_validate()` on all tool I/O (max 1 repair retry).
 - **Trade-Offs:** Blocks local/private webhook targets in prod unless explicitly allowlisted, which is the intended security posture.
 
 ---
@@ -82,6 +82,7 @@
 - **Chosen Approach:**
   - Record `tokens_used`, `latency_ms`/`duration_ms`, and `estimated_cost_usd` on every `ingestion_jobs`, `workflow_runs`, `workflow_steps`, and Q&A `audit_logs` entry.
   - Abstract `LLMProvider` and `EmbeddingProvider` behind interfaces: Gemini API for production/live evals, and `$0` local `sentence-transformers/all-MiniLM-L6-v2` (384 dims) + mock LLM for offline CI tests and deterministic retrieval evals.
+  - **Key-Driven Local/Mock Routing:** When a non-empty `GEMINI_API_KEY` is configured in `Settings` while `EMBEDDING_PROVIDER="local"` or `LLM_PROVIDER="mock"`, `get_embedding_provider()` and `get_llm_provider()` automatically route to `GeminiEmbeddingProvider` (preserving `EMBEDDING_DIMENSION=384` to match `document_chunks.embedding` `Vector(384)`) and `GeminiLLMProvider` (unless `prefer_gemini=False` is passed for offline tests). When no key is configured, `MockLLMProvider` synthesizes schema-compatible JSON for Pydantic `BaseModel` schemas so local fallback never fails validation.
 - **Trade-Offs:** Changing embedding dimensions (e.g., 384 local vs. 768/1536 Gemini) requires an Alembic migration and re-indexing `document_chunks`.
 
 ---
@@ -123,3 +124,47 @@
   - `<context>` and `</context>` tags inside retrieved chunk text/titles are escaped (`&lt;/context&gt;`) before prompt assembly, and `validate_and_strip_citations()` strips any `[document_id:chunk_id]` marker not present in the tenant's retrieved chunk set.
   - `evals/run_retrieval_eval.py` uses `LocalEmbeddingProvider` with `SentenceTransformer` when installed and falls back to a deterministic 384-d token-projection encoder (`DeterministicTokenEncoder`) + `EvalStubLLMProvider` so `python -m evals.run_retrieval_eval` runs end-to-end against PostgreSQL at `$0`.
 - **Trade-Offs:** Token-projection fallback measures lexical/token overlap rather than neural semantics when `sentence-transformers` is absent, which keeps CI lightweight while still exercising real `pgvector` + `tsvector` + RRF SQL paths.
+
+---
+
+## ADR-11: Deterministic `$0` Workflow Safety, SSRF & Grounding Evals (`evals/run_workflow_eval.py`)
+
+- **Context:** Agent workflow invariants—human-in-the-loop approval gates before outbound webhooks, SSRF URL/IP blocking, cross-tenant citation isolation in `policy_triage`, and bounded step/token guardrails—must be verified continuously in CI at `$0` with zero external network or paid LLM calls.
+- **Chosen Approach:**
+  - `evals/run_workflow_eval.py` + `evals/datasets/workflow_golden.json` execute `run_knowledge_to_action`, `resume_knowledge_to_action`, `run_policy_triage_workflow`, and `BoundedWorkflowRunner` against an isolated PostgreSQL rollback transaction using `DeterministicEvalEmbedder` and `WorkflowEvalLLMStub`.
+  - Outbound webhook dispatch is wired through an `httpx.MockTransport` spy and injectable `dns_resolver` so the eval asserts `0` HTTP requests prior to `AWAITING_APPROVAL` approval, `1` request with `Idempotency-Key: {run_id}` post-approval, and `100%` blocking of RFC1918, loopback, link-local (`169.254.169.254`), and non-HTTPS targets.
+  - `WorkflowEvalLLMStub` intentionally injects cross-tenant and fabricated `(document_id, chunk_id)` pairs into `ComplianceReport` responses so the eval proves `_ground_compliance_report` strips them (`0%` cross-tenant leakage, `0` fabricated citations).
+- **Trade-Offs:** Deterministic stubs do not measure live Gemini reasoning quality, which is reserved for manual/pre-release smoke runs, while guaranteeing fast, zero-cost, reproducible CI safety gates.
+
+---
+
+## ADR-12: Worker Job Failure Persistence for Bounded Workflows (`run_workflow_job` / `resume_workflow_job`)
+
+- **Context:** `BoundedWorkflowRunner` and `resume_knowledge_to_action` flush `workflow_steps` telemetry and `workflow_runs` `FAILED` updates before raising `WorkflowHaltedError`. Without an explicit handler inside the ARQ job boundary, raising out of `async with session_factory() as session:` rolled back the transaction, leaving failed runs stuck in `PENDING` or `PROCESSING` and erasing step telemetry.
+- **Chosen Approach:** Both `run_workflow_job` and `resume_workflow_job` (`apps/worker/jobs/workflow.py`) catch `WorkflowHaltedError` and unexpected exceptions, ensure `workflow_runs` is marked `FAILED` (with `error_code` and redacted `error_message`), preserve flushed `workflow_steps` telemetry, and `commit()` the failure state to PostgreSQL.
+
+
+---
+
+## ADR-13: Thin Next.js 14 App Router UI (`apps/web`) with Typed REST Client & Standalone Output
+
+- **Context:** Phase 5 required a minimal, functional UI for Auth, Document Upload/Status Polling, Grounded Q&A with a Citation Drawer, and the Admin Workflow Approval Inbox without duplicating backend business logic, vector math, or database/S3 access in the frontend.
+- **Options Considered:**
+  1. *Next.js API Routes / Server Actions calling Postgres or S3 directly:* Splits authorization and tenant-isolation enforcement across two runtimes.
+  2. *Thin Next.js 14 App Router Client talking strictly to FastAPI over REST:* Keeps all RBAC, tenant scoping, validation, and AI orchestration in FastAPI/ARQ.
+- **Chosen Approach:**
+  - Built `apps/web` (Next.js `14.2.21`, React 18, TypeScript) with `output: "standalone"` (`apps/web/next.config.mjs`) for compact production Docker images.
+  - Centralized all HTTP calls in `apps/web/src/lib/api.ts` using `NEXT_PUBLIC_API_BASE_URL` (defaulting to `http://localhost:8000` in local dev and `/` behind Caddy in `docker-compose.prod.yml`), structured `ApiError` (`error_code`, `message`, `request_id`) parsing, and automatic `POST /api/v1/auth/refresh` retry on `401`.
+  - Implemented RBAC-aware thin views: `/login`, `/register`, `/documents` (upload + 3s status polling + delete disabled/hidden for `viewer`), `/qa` (Citation Drawer + `INSUFFICIENT_CONTEXT` refusal banner), and `/approvals` (step telemetry, `pending_action_payload` inspection, admin-only Approve/Reject).
+- **Trade-Offs:** Requires CORS configuration (`CORS_ORIGINS`) when running `localhost:3000` directly against `localhost:8000` in local dev, which disappears behind the single-origin Caddy proxy in production.
+
+---
+
+## ADR-14: Non-Root Multi-Stage Containers, Caddy Reverse Proxy & CI/CD Verification Gates
+
+- **Context:** Production deployment on a single AWS Free Tier EC2 node (`t2.micro`/`t3.micro`) must minimize image size, run containers without root privileges, terminate HTTPS/TLS automatically without an ALB, and enforce quality/eval gates on every PR.
+- **Chosen Approach:**
+  - **Multi-Stage Non-Root Dockerfiles:** `infra/docker/api.Dockerfile` (`python:3.12-slim`), `infra/docker/worker.Dockerfile` (`python:3.12-slim`), and `infra/docker/web.Dockerfile` (`node:20-alpine` standalone) build dependencies in a builder stage and execute as unprivileged users (`appuser` UID `10001` / `nextjs` UID `10001`).
+  - **Isolated Network & Caddy Proxy (`docker-compose.prod.yml` + `infra/docker/Caddyfile`):** `postgres`, `redis`, `api`, `worker`, and `web` communicate exclusively over the internal `knowflow_internal` bridge network. Only `caddy` publishes ports `80`/`443`, enforcing security headers, a `30MB` request body cap, and path-based routing (`/api/*`, `/healthz`, `/readyz`, `/docs*`, `/openapi.json` -> `api:8000`; everything else -> `web:3000`).
+  - **CI/CD & Credit-Safe Ops Scripts:** `.github/workflows/ci.yml` runs `ruff check .`, `mypy --explicit-package-bases apps evals`, `alembic upgrade head`, `pytest -v`, `python -m evals.run_retrieval_eval`, `python -m evals.run_workflow_eval`, `apps/web` lint/build, and `docker compose -f docker-compose.prod.yml build` on isolated service containers. `.github/workflows/deploy.yml` and `infra/scripts/{ec2_bootstrap.sh,deploy.sh,teardown_verify.sh}` automate Ubuntu bootstrap (UFW + 2 GB swap), zero-secret-hardcoded deployments, and AWS CLI verification of zero leftover billable resources.
+- **Trade-Offs:** Single-host Caddy + Compose prioritizes `$0` Free Tier budget safety and operational simplicity over multi-node horizontal orchestration.

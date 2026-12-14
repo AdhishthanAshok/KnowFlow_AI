@@ -12,6 +12,7 @@ from apps.api.core.config import get_settings
 from apps.api.core.logging import configure_logging, get_logger
 from apps.api.db.session import get_engine, get_session_factory
 from apps.worker.jobs.ingest import RETRY_DELAYS_SECONDS, ingest_document_job
+from apps.worker.jobs.workflow import resume_workflow_job, run_workflow_job
 
 logger = get_logger(__name__)
 _settings = get_settings()
@@ -48,7 +49,7 @@ async def on_shutdown(ctx: dict[str, Any]) -> None:
 class WorkerSettings:
     """ARQ worker configuration driven by application BaseSettings."""
 
-    functions = [ingest_document_job]
+    functions = [ingest_document_job, run_workflow_job, resume_workflow_job]
     on_startup = on_startup
     on_shutdown = on_shutdown
     redis_settings = RedisSettings.from_dsn(_settings.effective_redis_url)

@@ -1,0 +1,27 @@
+{$DOMAIN_NAME:localhost} {
+	encode gzip zstd
+
+	request_body {
+		max_size 30MB
+	}
+
+	header {
+		-Server
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+	}
+
+	@api_routes {
+		path /api/* /healthz /readyz /docs /docs/* /openapi.json
+	}
+
+	handle @api_routes {
+		reverse_proxy api:8000
+	}
+
+	handle {
+		reverse_proxy web:3000
+	}
+}
