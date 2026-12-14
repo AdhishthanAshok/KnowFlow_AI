@@ -182,7 +182,7 @@ class LocalEmbeddingProvider:
             return self._encoder
 
         try:
-            from sentence_transformers import SentenceTransformer  # type: ignore[import-not-found]
+            from sentence_transformers import SentenceTransformer
         except ImportError as exc:
             if not self._deterministic_fallback:
                 raise EmbeddingUpstreamError(

@@ -130,7 +130,7 @@ class EvalSummary:
 
 def _build_local_embedder() -> LocalEmbeddingProvider:
     try:
-        import sentence_transformers  # noqa: F401  # type: ignore[import-not-found]
+        import sentence_transformers  # noqa: F401
 
         return LocalEmbeddingProvider(dimension=_EMBEDDING_DIM, deterministic_fallback=False)
     except ImportError:

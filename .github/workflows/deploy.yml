@@ -40,7 +40,7 @@ jobs:
             git pull --ff-only origin "${BRANCH}"
 
             chmod +x infra/scripts/*.sh
-            ./infra/scripts/deploy.sh
+            SKIP_GIT_PULL=1 ./infra/scripts/deploy.sh
 
             DOMAIN="${{ secrets.DOMAIN_NAME || 'localhost' }}"
             if [ "${DOMAIN}" != "localhost" ]; then
